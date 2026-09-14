@@ -106,7 +106,7 @@ _LLM_TOOL_HANDLER_NAMES = {
     "hearthstone_live_state": "hearthstone_live_state",
 }
 _DIAGNOSTIC_SCHEMA = "hearthstone_companion_diagnostics_v1"
-_PLUGIN_VERSION = "0.4.1"
+_PLUGIN_VERSION = "0.4.2"
 _OVERLAY_RUNTIME_FIELDS = (
     "overlay_enabled",
     "overlay_window_titles",
@@ -3550,6 +3550,22 @@ def _live_query_tool_result(
                 + _agent_text(result.get("reason") or "no_live_game_state")
             ),
         )
+    if mode == "battlegrounds" and selected_focus == "economy" and has_public_facts:
+        economy = _focused_economy_checklist(public_state)
+        round_value = public_state.get("round")
+        facts = {
+            "round": round_value if type(round_value) is int and round_value > 0 else None,
+            "gold": economy["gold"],
+            "upgrade_cost": economy["upgrade_actual_cost"],
+            "can_upgrade": economy["can_upgrade"],
+            "remaining_after_upgrade": economy["remaining_after_upgrade"],
+            "refresh_actual_cost": economy["refresh_actual_cost"],
+        }
+        output = str(result.get("summary") or "") + "\n" + json.dumps(
+            facts, ensure_ascii=False, separators=(",", ":"), allow_nan=False,
+        )
+        if len(output.encode("utf-8")) <= _LLM_TOOL_FOCUSED_MAX_BYTES:
+            return selected_focus, _model_text_tool_result(result, output=output)
     return selected_focus, _model_text_tool_result(
         result,
         output=_focused_model_output(

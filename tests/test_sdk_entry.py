@@ -1350,6 +1350,18 @@ def test_focused_battlegrounds_economy_has_direct_upgrade_answer_checklist(
     assert len(json.dumps(result, ensure_ascii=False).encode("utf-8")) <= 4096
 
 
+@pytest.mark.parametrize("value", [None, True, False, -1, "5", 1.5])
+def test_focused_economy_keeps_invalid_costs_unknown(monkeypatch, value) -> None:
+    entry = _load_sdk_entry(monkeypatch)
+    economy = entry._focused_economy_checklist(
+        {"gold": 5, "upgrade_cost": value, "refresh_cost": value}
+    )
+    assert economy["upgrade_actual_cost"] is None
+    assert economy["refresh_actual_cost"] is None
+    assert economy["can_upgrade"] is None
+    assert economy["remaining_after_upgrade"] is None
+
+
 def _battlegrounds_model_output_payload() -> dict[str, Any]:
     shop = [
         {
@@ -1557,6 +1569,58 @@ def test_live_state_economy_fact_is_authoritative_before_capability_text(
     assert "现在不能升本" in output
     assert "还差1金币" in output
     assert "capabilities=" not in output
+
+
+@pytest.mark.parametrize("gold,cost,expected_gold,expected_cost,can_upgrade,remaining", [
+    (5, 6, 5, 6, False, None), (5, 3, 5, 3, True, 2), (0, 0, 0, 0, True, 0),
+    (None, 3, None, 3, None, None), (True, 3, None, 3, None, None),
+    (5, -1, 5, None, None, None), (5, "3", 5, None, None, None),
+    (5, None, 5, None, None, None), (5, True, 5, None, None, None),
+    (-1, 3, None, 3, None, None),
+])
+def test_public_economy_output_contains_typed_facts(
+    monkeypatch, gold, cost, expected_gold, expected_cost, can_upgrade, remaining,
+):
+    entry = _load_sdk_entry(monkeypatch)
+    payload = _battlegrounds_model_output_payload()
+    payload["current_public_state"].update(gold=gold, upgrade_cost=cost)
+
+    async def resolve(**kwargs):
+        return "battlegrounds", payload
+
+    async def finish(**kwargs):
+        return kwargs
+
+    plugin = types.SimpleNamespace(_resolve_live_query_payload=resolve, finish=finish)
+    result = asyncio.run(entry.HearthstoneCompanionPlugin.hearthstone_live_state(
+        plugin, query="我能升本吗？", focus="economy",
+    ))
+    facts = json.loads(result["output"].rsplit("\n", 1)[-1])
+    assert facts == {
+        "round": 5, "gold": expected_gold, "upgrade_cost": expected_cost,
+        "can_upgrade": can_upgrade, "remaining_after_upgrade": remaining,
+        "refresh_actual_cost": 1,
+    }
+    assert len(result["output"].encode("utf-8")) <= entry._LLM_TOOL_FOCUSED_MAX_BYTES
+    assert "catalog_rules" not in result["output"]
+    agent = asyncio.run(entry.HearthstoneCompanionPlugin.query_hearthstone_live_state(
+        plugin, query="我能升本吗？", focus="economy",
+    ))
+    assert agent["data"]["truncated"] is False
+    assert agent["data"]["reply"] == result["output"]
+
+
+@pytest.mark.parametrize("reason", ["llm_data_sharing_not_authorized", "stale_game_state", "state_refresh_in_progress"])
+def test_economy_keys_are_not_added_to_blocked_public_results(monkeypatch, reason):
+    entry = _load_sdk_entry(monkeypatch)
+
+    async def resolve(**kwargs):
+        return "battlegrounds", {"available": False, "reason": reason}
+
+    plugin = types.SimpleNamespace(_resolve_live_query_payload=resolve)
+    result = asyncio.run(entry.HearthstoneCompanionPlugin.hearthstone_live_state(plugin, focus="economy"))
+    assert reason in result["output"]
+    assert '"gold":' not in result["output"]
 
 
 def test_live_state_rule_lookup_keeps_catalog_without_advice_noise(monkeypatch) -> None:
@@ -11775,7 +11839,7 @@ def test_sanitized_diagnostic_export_excludes_paths_identities_and_card_details(
     assert export_path == tmp_path / "diagnostics" / "hearthstone-diagnostics.json"
     assert result["filename"] == "hearthstone-diagnostics.json"
     assert report["schema"] == "hearthstone_companion_diagnostics_v1"
-    assert report["plugin_version"] == "0.4.1"
+    assert report["plugin_version"] == "0.4.2"
     assert report["health"]["snapshot"] == {
         "source_generation": 6,
         "revision": 9,

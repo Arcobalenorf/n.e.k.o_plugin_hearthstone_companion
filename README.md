@@ -20,7 +20,7 @@
 
 ## 酒馆战棋支持
 
-`v0.4.1` 支持普通对战与单排/双排酒馆的可验证公开状态：
+`v0.4.2` 支持普通对战与单排/双排酒馆的可验证公开状态：
 
 - 战棋模式、Bob、本地玩家与最多八名英雄；
 - 英雄选择阶段实际观测到的本地候选、选择完成后的我方英雄、招募/战斗阶段、逐轮胜负、回合、当前对手；
@@ -105,7 +105,7 @@ uv run python tests/neko_answer_isolated_matrix.py `
   --case bg_upgrade_affordable_v1 <line-number> <battlegrounds-Power.log> `
   --lifecycle-edge constructed_started_v1 458 1143 <constructed-lifecycle-Power.log> `
   --lifecycle-edge constructed_ended_v1 20346 20347 <constructed-lifecycle-Power.log> `
-  --evidence-output .github/e2e-evidence/v0.4.1.json
+  --evidence-output .github/e2e-evidence/v0.4.2.json
 ```
 
 支持的固定查询用例为 `constructed_round_v1`、`constructed_opponent_v1`、`bg_shop_v1`、`bg_upgrade_blocked_v1` 和 `bg_upgrade_affordable_v1`，固定生命周期边界为 `constructed_started_v1` 与 `constructed_ended_v1`。完整矩阵只接受 release workflow 固定的干净 N.E.K.O commit；runner 从该 commit 的 Git 对象导出允许的 tracked 文件，ignored、untracked 或已修改的工作树字节不会进入一次性 runtime。`--runtime-assets-dir` 必须提供与 `tests/neko_runtime_assets.json` 中固定 commit、前端 Git tree、大小和 SHA-256 全部匹配的预构建 `neko-chat-window.iife.js` 与 `neko-chat-window.css`；外部目录自带的 revision 或 manifest 不受信任。runner 不修改宿主工作树，也不会自行构建前端。缺少隔离环境、真实日志、角色或浏览器时报告 `SKIP`。每个 case 的 `answer_observation_status` 可以因模型未回答、未选择工具或遗漏事实而是 `FAIL`，但日志检查点、SDK 注册、精确一次 callback、被动概况合规性、生命周期提交、固定宿主 revision、环境稳定和清理结果决定矩阵顶层状态。
@@ -120,6 +120,10 @@ uv run python -m plugin.neko_plugin_cli.cli build "<plugin-repo>" --out "<plugin
 uv run python -m plugin.neko_plugin_cli.cli inspect "<plugin-repo>\dist\hearthstone_companion.neko-plugin"
 uv run python -m plugin.neko_plugin_cli.cli verify "<plugin-repo>\dist\hearthstone_companion.neko-plugin"
 ```
+
+重复采样可在隔离矩阵命令中增加 `--repeats 5`（范围 1–20，默认 1）。五类问题的 query/lifecycle 通道分别重复，开始和结束边界仍各执行一次。每次的完整脱敏报告保存在 lane 的 `repeats` 中；`probe` 仅代表 `probe_attempt` 指定的末次报告，发布验证会逐次检查，不以末次成功覆盖早期失败。
+
+汇总分别统计日志检查点验证、独立 callback 能力验证、模型实际调用、正确回答、错误回答、未验证回答和采集不完整。生命周期的 callback 指标为不适用，不计入 callback 分母；`status=PASS` 表示确定性链路及所有清理检查通过，不表示每次模型回答都正确。查看回答表现应使用 `answer_verified / answer_failed / answer_unverified` 计数。
 
 ## 参考与证据
 

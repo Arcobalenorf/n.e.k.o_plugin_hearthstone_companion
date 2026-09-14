@@ -10,7 +10,7 @@ import tempfile
 import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 EVIDENCE_SCHEMA = "hearthstone_release_chain_evidence_v1"
 MATRIX_SCHEMA = "hearthstone_neko_isolated_answer_matrix_v6"
@@ -656,6 +656,33 @@ def _validate_lifecycle_lane(
         )
 
 
+def _validate_lane_attempts(
+    lane: Mapping[str, Any],
+    *,
+    repeats: int | None,
+    validate: Callable[[Mapping[str, Any]], None],
+) -> None:
+    validate(lane)
+    if repeats is None:
+        if "repeats" in lane:
+            raise EvidenceError("matrix_repeats_invalid")
+        return
+    attempts = lane.get("repeats")
+    if not isinstance(attempts, list) or len(attempts) != repeats:
+        raise EvidenceError("matrix_repeats_invalid")
+    for index, raw_attempt in enumerate(attempts, 1):
+        attempt = _mapping(raw_attempt, "matrix_repeats_invalid")
+        if (
+            type(attempt.get("attempt")) is not int
+            or attempt.get("attempt") != index
+            or "repeats" in attempt
+        ):
+            raise EvidenceError("matrix_repeats_invalid")
+        validate(attempt)
+    if lane.get("probe") != attempts[-1].get("probe"):
+        raise EvidenceError("matrix_repeats_invalid")
+
+
 def validate_matrix(matrix: Mapping[str, Any], *, source_sha256: str) -> None:
     _validate_no_sensitive_strings(matrix)
     if matrix.get("schema") != MATRIX_SCHEMA or matrix.get("status") != "PASS":
@@ -679,6 +706,11 @@ def validate_matrix(matrix: Mapping[str, Any], *, source_sha256: str) -> None:
     if coverage.get("all_verified") is not True:
         raise EvidenceError("callback_coverage_invalid")
 
+    execution = _mapping(matrix.get("execution", {}), "matrix_repeats_invalid")
+    repeats = execution.get("repeats")
+    if "repeats" in execution and (type(repeats) is not int or not 1 <= repeats <= 20):
+        raise EvidenceError("matrix_repeats_invalid")
+
     cases = matrix.get("cases")
     if not isinstance(cases, list) or [item.get("case_id") for item in cases if isinstance(item, Mapping)] != list(
         EXPECTED_CASE_TO_TOOL
@@ -690,11 +722,17 @@ def validate_matrix(matrix: Mapping[str, Any], *, source_sha256: str) -> None:
         if case.get("status") != "PASS":
             raise EvidenceError("matrix_cases_invalid")
         lanes = _mapping(case.get("lanes"), "matrix_cases_invalid")
-        _validate_query_lane(_mapping(lanes.get("query"), "query_probe_invalid"), case_id=case_id)
-        _validate_lifecycle_lane(
+        _validate_lane_attempts(
+            _mapping(lanes.get("query"), "query_probe_invalid"),
+            repeats=repeats,
+            validate=lambda lane: _validate_query_lane(lane, case_id=case_id),
+        )
+        _validate_lane_attempts(
             _mapping(lanes.get("lifecycle"), "lifecycle_probe_invalid"),
-            case_id=case_id,
-            expected_stage="resumed",
+            repeats=repeats,
+            validate=lambda lane: _validate_lifecycle_lane(
+                lane, case_id=case_id, expected_stage="resumed"
+            ),
         )
 
     edges = matrix.get("lifecycle_edges")
@@ -708,16 +746,12 @@ def validate_matrix(matrix: Mapping[str, Any], *, source_sha256: str) -> None:
         if edge.get("status") != "PASS":
             raise EvidenceError("lifecycle_edges_invalid")
         _required_true_mapping(edge.get("cleanup"), LANE_CLEANUP_KEYS, "lifecycle_cleanup_incomplete")
-        probe = _mapping(edge.get("probe"), "lifecycle_probe_invalid")
-        synthetic_lane = {
-            "status": edge.get("status"),
-            "cleanup": edge.get("cleanup"),
-            "probe": probe,
-        }
-        _validate_lifecycle_lane(
-            synthetic_lane,
-            case_id=case_id,
-            expected_stage=EXPECTED_LIFECYCLE_EDGES[case_id],
+        _validate_lane_attempts(
+            edge,
+            repeats=None,
+            validate=lambda lane: _validate_lifecycle_lane(
+                lane, case_id=case_id, expected_stage=EXPECTED_LIFECYCLE_EDGES[case_id]
+            ),
         )
 
 

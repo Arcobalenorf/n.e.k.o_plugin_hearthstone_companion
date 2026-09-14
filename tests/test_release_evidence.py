@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import copy
+import json
 from collections.abc import Callable
 from pathlib import Path
 
+import neko_answer_isolated_matrix
 import neko_answer_probe
 import pytest
 import release_evidence
@@ -291,6 +293,90 @@ def _matrix() -> dict[str, object]:
 
 def test_model_answer_failures_do_not_block_deterministic_chain_evidence() -> None:
     validate_matrix(_matrix(), source_sha256=SOURCE_SHA256)
+
+
+def _repeated_release_matrix(repeats: int = 2) -> tuple[dict, str]:
+    evidence = json.loads(
+        (Path(__file__).resolve().parents[1] / ".github/e2e-evidence/v0.4.1.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    matrix = evidence["matrix"]
+    matrix.setdefault("execution", {})["repeats"] = repeats
+    for case in matrix["cases"]:
+        for name, lane in case["lanes"].items():
+            attempts = [
+                {
+                    "attempt": index,
+                    "probe": copy.deepcopy(lane["probe"]),
+                    "cleanup": copy.deepcopy(lane["cleanup"]),
+                    "status": lane["probe"]["status"],
+                    **neko_answer_isolated_matrix._attempt_summary(
+                        lane["probe"], lane=name, case_id=case["case_id"]
+                    ),
+                }
+                for index in range(1, repeats + 1)
+            ]
+            case["lanes"][name] = neko_answer_isolated_matrix._aggregate_attempts(attempts)
+    return matrix, evidence["source_sha256"]
+
+
+@pytest.mark.parametrize("repeats", (1, 2))
+def test_repeated_real_release_evidence_validates_every_attempt(repeats: int) -> None:
+    matrix, source_sha256 = _repeated_release_matrix(repeats)
+    assert all("repeats" not in edge for edge in matrix["lifecycle_edges"])
+    validate_matrix(matrix, source_sha256=source_sha256)
+
+
+@pytest.mark.parametrize("location", ("query", "lifecycle"))
+@pytest.mark.parametrize("failure", ("probe", "cleanup", "missing_cleanup", "status"))
+def test_earlier_repeated_failure_cannot_be_hidden_by_last_success(
+    location: str, failure: str
+) -> None:
+    matrix, source_sha256 = _repeated_release_matrix()
+    lane = matrix["cases"][0]["lanes"][location]
+    attempt = lane["repeats"][0]
+    if failure == "probe":
+        attempt["probe"]["cases"][0]["status"] = "FAIL"
+    elif failure == "cleanup":
+        attempt["cleanup"]["main_stopped"] = False
+    elif failure == "missing_cleanup":
+        attempt["cleanup"].pop("main_stopped")
+    else:
+        attempt["status"] = "FAIL"
+    with pytest.raises(EvidenceError):
+        validate_matrix(matrix, source_sha256=source_sha256)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda matrix: matrix["execution"].pop("repeats"),
+        lambda matrix: matrix["execution"].update(repeats=True),
+        lambda matrix: matrix["execution"].update(repeats=0),
+        lambda matrix: matrix["execution"].update(repeats=21),
+        lambda matrix: matrix["cases"][0]["lanes"]["query"].pop("repeats"),
+        lambda matrix: matrix["cases"][0]["lanes"]["lifecycle"]["repeats"].pop(),
+        lambda matrix: matrix["cases"][0]["lanes"]["query"]["repeats"][0].update(attempt=2),
+        lambda matrix: matrix["cases"][0]["lanes"]["query"]["repeats"][0].update(repeats=[]),
+        lambda matrix: matrix["cases"][0]["lanes"]["query"].update(
+            probe={**matrix["cases"][0]["lanes"]["query"]["probe"], "untracked_summary": True}
+        ),
+    ],
+)
+def test_repeated_evidence_requires_complete_consistent_attempts(mutate: Callable) -> None:
+    matrix, source_sha256 = _repeated_release_matrix()
+    mutate(matrix)
+    with pytest.raises(EvidenceError, match="matrix_repeats_invalid"):
+        validate_matrix(matrix, source_sha256=source_sha256)
+
+
+@pytest.mark.parametrize("answer_status", ("FAIL", "UNVERIFIED"))
+def test_repeated_answer_observations_remain_nonblocking(answer_status: str) -> None:
+    matrix, source_sha256 = _repeated_release_matrix()
+    case = matrix["cases"][0]["lanes"]["query"]["repeats"][0]["probe"]["cases"][0]
+    case["answer_observation_status"] = answer_status
+    validate_matrix(matrix, source_sha256=source_sha256)
 
 
 @pytest.mark.parametrize(

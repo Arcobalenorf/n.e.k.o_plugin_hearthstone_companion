@@ -1043,6 +1043,16 @@ def _verified_callback_tools(cases: object) -> list[str]:
             continue
         lanes = item.get("lanes")
         query = lanes.get("query") if isinstance(lanes, Mapping) else None
+        attempts = query.get("repeats") if isinstance(query, Mapping) else None
+        if isinstance(attempts, list):
+            covered = [
+                set(_verified_callback_tools([{"lanes": {"query": {"probe": attempt.get("probe")}}}]))
+                if isinstance(attempt, Mapping) else set()
+                for attempt in attempts
+            ]
+            if covered:
+                verified.update(set.intersection(*covered))
+            continue
         probe = query.get("probe") if isinstance(query, Mapping) else None
         proofs = probe.get("tool_callback_proofs") if isinstance(probe, Mapping) else None
         if not isinstance(proofs, list):
@@ -1066,6 +1076,72 @@ def _verified_callback_tools(cases: object) -> list[str]:
             ):
                 verified.add(str(proof["tool_name"]))
     return sorted(verified)
+
+
+def _attempt_summary(payload: Mapping[str, Any], *, lane: str, case_id: str) -> dict[str, Any]:
+    from release_evidence import EvidenceError, _validate_callback_proof, _validate_checkpoint
+
+    cases = payload.get("cases")
+    case = cases[0] if isinstance(cases, list) and len(cases) == 1 and isinstance(cases[0], Mapping) else {}
+    try:
+        _validate_checkpoint(case.get("checkpoint"), case_id=case_id)
+        snapshot_pass = case.get("case_id") == case_id
+    except EvidenceError:
+        snapshot_pass = False
+    callback_pass = None
+    if lane == "query":
+        try:
+            _validate_callback_proof(payload, expected_tool=_CASE_TOOL[case_id])
+            callback_pass = True
+        except EvidenceError:
+            callback_pass = False
+    route = case.get("route") if isinstance(case.get("route"), Mapping) else {}
+    calls = route.get("tool_calls") if isinstance(route.get("tool_calls"), list) else []
+    answer_status = case.get("answer_observation_status")
+    reasons = [
+        *(case.get("answer_observation_reason_codes") or []),
+        *(case.get("reason_codes") or []),
+    ]
+    return {
+        "snapshot_pass": snapshot_pass,
+        "callback_pass": callback_pass,
+        "model_tool_called": any(isinstance(call, Mapping) and call.get("tool_name") == _CASE_TOOL[case_id] for call in calls),
+        "answer_verified": answer_status == "PASS",
+        "answer_failed": answer_status == "FAIL",
+        "answer_unverified": answer_status not in {"PASS", "FAIL"},
+        "capture_incomplete": any(reason in {"answer_capture_incomplete", "display_not_complete", "dom_not_settled", "lifecycle_turn_incomplete"} for reason in reasons),
+    }
+
+
+def _aggregate_attempts(attempts: list[dict[str, Any]]) -> dict[str, Any]:
+    from release_evidence import LANE_CLEANUP_KEYS
+
+    if not attempts:
+        raise ValueError("empty_attempts")
+    for item in attempts:
+        item["deterministic_pass"] = bool(
+            item["status"] == "PASS"
+            and item["snapshot_pass"] is True
+            and item["callback_pass"] is not False
+            and all(item["cleanup"].get(key) is True for key in LANE_CLEANUP_KEYS)
+        )
+    return {
+        "status": "PASS" if all(item["deterministic_pass"] for item in attempts) else "FAIL",
+        "probe": attempts[-1]["probe"],
+        "probe_attempt": len(attempts),
+        "cleanup": {key: all(item["cleanup"].get(key) is True for item in attempts) for key in sorted(LANE_CLEANUP_KEYS)},
+        "repeats": attempts,
+        "metrics": {
+            "attempt_count": len(attempts),
+            "snapshot_total": len(attempts),
+            "snapshot_passed": sum(item["snapshot_pass"] is True for item in attempts),
+            "callback_total": sum(item["callback_pass"] is not None for item in attempts),
+            "callback_passed": sum(item["callback_pass"] is True for item in attempts),
+            **{key: sum(item[key] is True for item in attempts) for key in (
+                "model_tool_called", "answer_verified", "answer_failed", "answer_unverified", "capture_incomplete",
+            )},
+        },
+    }
 
 
 def _run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
@@ -1098,6 +1174,12 @@ def _run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             "completed_at_utc": "",
         },
     }
+
+    repeats = getattr(args, "repeats", 1)
+    if type(repeats) is not int or not 1 <= repeats <= 20:
+        report["reason_code"] = "invalid_repeats"
+        return report, 1
+    report["execution"]["repeats"] = repeats
     raw_cases = [tuple(str(item) for item in raw) for raw in (args.case or [])]
     raw_edges = [tuple(str(item) for item in raw) for raw in (getattr(args, "lifecycle_edge", None) or [])]
     single_case = bool(getattr(args, "single_case", False))
@@ -1231,35 +1313,27 @@ def _run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         for case in raw_cases:
             lanes: dict[str, Any] = {}
             for lane in ("lifecycle", "query"):
-                try:
-                    payload, cleanup = _run_isolated_case(
-                        project_root=project_root,
-                        neko_root=runtime_root,
-                        python_executable=python_executable,
-                        storage_template=storage_template,
-                        role=str(args.role),
-                        case=case,
-                        lane=lane,
-                    )
-                except (
-                    OSError,
-                    RuntimeError,
-                    ValueError,
-                    subprocess.TimeoutExpired,
-                ) as exc:
-                    payload = _error_payload(_reason_code(exc, default="isolated_case_failed"))
-                    cleanup = {
-                        "probe_stopped": False,
-                        "main_stopped": False,
-                        "memory_stopped": False,
-                        "ports_released": False,
-                        "storage_removed": False,
-                    }
-                lanes[lane] = {
-                    "status": payload.get("status"),
-                    "probe": payload,
-                    "cleanup": cleanup,
-                }
+                attempts = []
+                for attempt in range(1, repeats + 1):
+                    try:
+                        payload, cleanup = _run_isolated_case(
+                            project_root=project_root, neko_root=runtime_root,
+                            python_executable=python_executable,
+                            storage_template=storage_template, role=str(args.role),
+                            case=case, lane=lane,
+                        )
+                    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+                        payload = _error_payload(_reason_code(exc, default="isolated_case_failed"))
+                        cleanup = {key: False for key in ("probe_stopped", "main_stopped", "memory_stopped", "ports_released", "storage_removed")}
+                    attempts.append({
+                        "attempt": attempt,
+                        "status": payload.get("status"),
+                        **_attempt_summary(payload, lane=lane, case_id=case[0]),
+                        "probe": payload,
+                        "cleanup": cleanup,
+                    })
+                lanes[lane] = _aggregate_attempts(attempts)
+                cleanup = lanes[lane]["cleanup"]
                 report["cleanup"]["all_processes_stopped"] = bool(
                     report["cleanup"]["all_processes_stopped"]
                     and cleanup.get("probe_stopped")
@@ -1267,7 +1341,7 @@ def _run(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                     and cleanup.get("memory_stopped")
                 )
                 report["cleanup"]["all_ports_released"] = bool(
-                    report["cleanup"]["all_ports_released"] and cleanup.get("ports_released")
+                    report["cleanup"]["all_ports_released"] and all(item["cleanup"].get("ports_released") for item in attempts)
                 )
             report["cases"].append(
                 {
@@ -1432,6 +1506,12 @@ def main() -> int:
         "--single-case",
         action="store_true",
         help="Run one diagnostic case instead of the complete five-case observation matrix.",
+    )
+    parser.add_argument(
+        "--repeats",
+        type=int,
+        default=1,
+        help="Repeat each case/lane (1-20); use 5 for stability sampling.",
     )
     parser.add_argument(
         "--case",
