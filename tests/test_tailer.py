@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from hearthstone_companion_under_test import tailer as tailer_module
 from hearthstone_companion_under_test.tailer import MAX_LINE_BYTES, PowerLogLocator, PowerLogTailer
+from scoped_clock import patch_module_clock
 
 
 def test_tailer_default_bootstrap_window_matches_runtime_contract() -> None:
@@ -368,7 +369,7 @@ def test_locator_retries_running_game_discovery_after_cache_interval(
 ) -> None:
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
     now = [10.0]
-    monkeypatch.setattr(tailer_module.time, "monotonic", lambda: now[0])
+    patch_module_clock(monkeypatch, tailer_module, monotonic=lambda: now[0])
     game = tmp_path / "Hearthstone" / "Hearthstone.exe"
     log_path = game.parent / "Logs" / "session" / "Power.log"
     calls = 0
@@ -482,7 +483,7 @@ def test_locator_retries_install_discovery_after_cache_interval(
 ) -> None:
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
     now = [20.0]
-    monkeypatch.setattr(tailer_module.time, "monotonic", lambda: now[0])
+    patch_module_clock(monkeypatch, tailer_module, monotonic=lambda: now[0])
     install = tmp_path / "library" / "Hearthstone"
     log_path = install / "Logs" / "session" / "Power.log"
     calls = 0

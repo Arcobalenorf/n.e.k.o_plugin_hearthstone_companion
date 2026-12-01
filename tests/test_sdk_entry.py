@@ -38,6 +38,7 @@ from hearthstone_companion_under_test.models import (
     SideSnapshot,
 )
 from hearthstone_companion_under_test.stats import BattlegroundsStats
+from scoped_clock import patch_module_clock
 
 PACKAGE_NAME = "hearthstone_companion_under_test"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -3575,7 +3576,7 @@ def test_battlegrounds_turn_is_available_when_strategy_evidence_is_incomplete(
 def test_constructed_current_state_exposes_fresh_analysis_capabilities(monkeypatch) -> None:
     entry = _load_sdk_entry(monkeypatch)
     now = time.time()
-    monkeypatch.setattr(entry.time, "time", lambda: now)
+    patch_module_clock(monkeypatch, entry, time=lambda: now)
     snapshot = GameSnapshot(
         mode="constructed",
         phase="playing",
@@ -5098,7 +5099,9 @@ def test_live_state_republishes_identical_snapshot_after_delivery_refresh(
     entry = _load_sdk_entry(monkeypatch)
     submitted: list[dict[str, Any]] = []
     monotonic_now = 100.0
-    monkeypatch.setattr(entry.time, "monotonic", lambda: monotonic_now)
+    patch_module_clock(
+        monkeypatch, entry.LiveStatePublisher.__module__, monotonic=lambda: monotonic_now
+    )
     plugin = object.__new__(entry.HearthstoneCompanionPlugin)
     plugin.cfg = CompanionConfig(
         llm_data_consent=True,
@@ -11810,7 +11813,7 @@ def test_sanitized_diagnostic_export_excludes_paths_identities_and_card_details(
 ) -> None:
     entry = _load_sdk_entry(monkeypatch)
     now = time.time()
-    monkeypatch.setattr(entry.time, "time", lambda: now)
+    patch_module_clock(monkeypatch, entry, time=lambda: now)
     snapshot = GameSnapshot(
         mode="battlegrounds",
         phase="recruit",
@@ -11871,7 +11874,7 @@ def test_sanitized_diagnostic_export_excludes_paths_identities_and_card_details(
     assert export_path == tmp_path / "diagnostics" / "hearthstone-diagnostics.json"
     assert result["filename"] == "hearthstone-diagnostics.json"
     assert report["schema"] == "hearthstone_companion_diagnostics_v1"
-    assert report["plugin_version"] == "0.5.0"
+    assert report["plugin_version"] == "0.5.1"
     assert report["health"]["snapshot"] == {
         "source_generation": 6,
         "revision": 9,

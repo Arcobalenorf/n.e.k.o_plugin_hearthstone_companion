@@ -45,6 +45,7 @@ from owned_process import (
     windows_process_snapshot as _windows_process_snapshot,
 )
 from release_evidence import EXPECTED_NEKO_REVISION
+from scoped_clock import patch_module_clock
 
 
 def test_ports_released_detects_only_active_listeners() -> None:
@@ -903,7 +904,7 @@ def test_cleanup_runtime_directory_retries_transient_windows_lock(
         real_rmtree(path)
 
     monkeypatch.setattr(owned_process.shutil, "rmtree", flaky_rmtree)
-    monkeypatch.setattr(owned_process.time, "sleep", lambda _seconds: None)
+    patch_module_clock(monkeypatch, owned_process, sleep=lambda _seconds: None)
 
     assert _cleanup_runtime_directory(runtime, timeout=1.0) is True
     assert attempts == 3

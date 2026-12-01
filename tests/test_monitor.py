@@ -18,6 +18,7 @@ from hearthstone_companion_under_test.models import (
 )
 from hearthstone_companion_under_test.monitor import CompanionMonitor
 from hearthstone_companion_under_test.tailer import TailBatch
+from scoped_clock import patch_module_clock
 
 PREFIX = "D 12:00:00.0000000 PowerTaskList.DebugPrintPower() - "
 
@@ -387,7 +388,7 @@ def test_live_terminal_event_replaces_state_unavailable_and_keeps_final_snapshot
 
 def test_new_game_after_stale_state_does_not_emit_state_resumed(monkeypatch) -> None:
     times = iter((100.0, 401.0, 402.0, 403.0))
-    monkeypatch.setattr(monitor_module.time, "time", lambda: next(times, 403.0))
+    patch_module_clock(monkeypatch, monitor_module, time=lambda: next(times, 403.0))
     path = Path("constructed-new-game/Power.log")
     first_game = (
         _line("CREATE_GAME"),
@@ -2019,3 +2020,16 @@ def test_poll_exception_rebuilds_a_potentially_advanced_reader() -> None:
     assert monitor._tailer is not old_tailer
     assert monitor.snapshot() == GameSnapshot()
     assert monitor.status().last_error_code == "monitor:OSError"
+
+
+def test_module_clock_override_leaves_shared_stdlib_clock_unchanged(monkeypatch) -> None:
+    original_binding = monitor_module.time
+    original_time = time.time
+    original_monotonic = time.monotonic
+    with monkeypatch.context() as scoped:
+        patch_module_clock(scoped, monitor_module, time=lambda: 123.0)
+        assert monitor_module.time.time() == 123.0
+        assert monitor_module.time.monotonic is original_monotonic
+        assert time.time is original_time
+        assert time.monotonic is original_monotonic
+    assert monitor_module.time is original_binding

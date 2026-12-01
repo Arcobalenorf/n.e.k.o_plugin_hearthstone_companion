@@ -20,7 +20,7 @@
 
 ## 酒馆战棋支持
 
-`v0.5.0` 支持普通对战与单排/双排酒馆的可验证公开状态：
+`v0.5.1` 支持普通对战与单排/双排酒馆的可验证公开状态：
 
 - 战棋模式、Bob、本地玩家与最多八名英雄；
 - 英雄选择阶段实际观测到的本地候选、选择完成后的我方英雄、招募/战斗阶段、逐轮胜负、回合、当前对手；
@@ -105,7 +105,7 @@ uv run python tests/neko_answer_isolated_matrix.py `
   --case bg_upgrade_affordable_v1 <line-number> <battlegrounds-Power.log> `
   --lifecycle-edge constructed_started_v1 458 1143 <constructed-lifecycle-Power.log> `
   --lifecycle-edge constructed_ended_v1 20346 20347 <constructed-lifecycle-Power.log> `
-  --evidence-output .github/e2e-evidence/v0.5.0.json
+  --evidence-output .github/e2e-evidence/v0.5.1.json
 ```
 
 支持的固定查询用例为 `constructed_round_v1`、`constructed_opponent_v1`、`bg_shop_v1`、`bg_upgrade_blocked_v1` 和 `bg_upgrade_affordable_v1`，固定生命周期边界为 `constructed_started_v1` 与 `constructed_ended_v1`。完整矩阵只接受 tests/release_evidence.py 固定并与 SDK 检查一致的干净 N.E.K.O commit；runner 从该 commit 的 Git 对象导出允许的 tracked 文件，ignored、untracked 或已修改的工作树字节不会进入一次性 runtime。`--runtime-assets-dir` 必须提供与 `tests/neko_runtime_assets.json` 中固定 commit、前端 Git tree、大小和 SHA-256 全部匹配的预构建 `neko-chat-window.iife.js` 与 `neko-chat-window.css`；外部目录自带的 revision 或 manifest 不受信任。runner 不修改宿主工作树，也不会自行构建前端。缺少隔离环境、真实日志、角色或浏览器时报告 `SKIP`。每个 case 的 `answer_observation_status` 可以因模型未回答、未选择工具或遗漏事实而是 `FAIL`，但日志检查点、SDK 注册、精确一次 callback、被动概况合规性、生命周期提交、固定宿主 revision、环境稳定和清理结果决定矩阵顶层状态。

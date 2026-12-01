@@ -107,7 +107,7 @@ _LLM_TOOL_HANDLER_NAMES = {
     "hearthstone_live_state": "hearthstone_live_state",
 }
 _DIAGNOSTIC_SCHEMA = "hearthstone_companion_diagnostics_v1"
-_PLUGIN_VERSION = "0.5.0"
+_PLUGIN_VERSION = "0.5.1"
 _OVERLAY_RUNTIME_FIELDS = (
     "overlay_enabled",
     "overlay_window_titles",

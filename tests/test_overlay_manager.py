@@ -7,6 +7,7 @@ from typing import Any
 
 from hearthstone_companion_under_test.config import CompanionConfig
 from hearthstone_companion_under_test.overlay_manager import OverlayManager
+from scoped_clock import patch_module_clock
 
 
 class _Logger:
@@ -149,9 +150,9 @@ def test_suspended_manager_rejects_a_start_that_arrives_after_stop(
     assert process.poll() is None
 
     manager.resume_starts()
-    monkeypatch.setattr(
-        "hearthstone_companion_under_test.overlay_manager.time.sleep",
-        lambda _value: None,
+    patch_module_clock(
+        monkeypatch, "hearthstone_companion_under_test.overlay_manager",
+        sleep=lambda _value: None,
     )
     assert manager.start() == {"ok": True, "running": True, "pid": 100}
     assert manager.stop(timeout=0.01)["ok"] is True
@@ -164,7 +165,7 @@ def test_start_and_short_timeout_stop_gracefully(
     manager = _manager(tmp_path)
     process = _FakeProcess(101, exit_on_close=True)
     _install_processes(monkeypatch, [process])
-    monkeypatch.setattr("hearthstone_companion_under_test.overlay_manager.time.sleep", lambda _value: None)
+    patch_module_clock(monkeypatch, "hearthstone_companion_under_test.overlay_manager", sleep=lambda _value: None)
 
     assert manager.start() == {"ok": True, "running": True, "pid": 101}
     assert manager.stop(timeout=0.01) == {
@@ -184,7 +185,7 @@ def test_stop_escalates_to_kill_and_confirms_exit(
     manager = _manager(tmp_path)
     process = _FakeProcess(102, exit_on_kill=True)
     _install_processes(monkeypatch, [process])
-    monkeypatch.setattr("hearthstone_companion_under_test.overlay_manager.time.sleep", lambda _value: None)
+    patch_module_clock(monkeypatch, "hearthstone_companion_under_test.overlay_manager", sleep=lambda _value: None)
     manager.start()
 
     result = manager.stop(timeout=0.03)
@@ -202,7 +203,7 @@ def test_stop_failure_is_reported_and_process_remains_manageable(
     manager = _manager(tmp_path)
     process = _FakeProcess(103)
     _install_processes(monkeypatch, [process])
-    monkeypatch.setattr("hearthstone_companion_under_test.overlay_manager.time.sleep", lambda _value: None)
+    patch_module_clock(monkeypatch, "hearthstone_companion_under_test.overlay_manager", sleep=lambda _value: None)
     manager.start()
 
     result = manager.stop(timeout=0.02)
@@ -240,9 +241,9 @@ def test_old_start_health_check_cannot_clear_a_new_process(
             first_sleep_entered.set()
             release_first_sleep.wait(1.0)
 
-    monkeypatch.setattr(
-        "hearthstone_companion_under_test.overlay_manager.time.sleep",
-        controlled_sleep,
+    patch_module_clock(
+        monkeypatch, "hearthstone_companion_under_test.overlay_manager",
+        sleep=controlled_sleep,
     )
     old_result: list[dict[str, Any]] = []
     old_thread = threading.Thread(target=lambda: old_result.append(manager.start()))
@@ -275,7 +276,7 @@ def test_start_during_stop_reports_stopping_without_spawning(
         wait_release=wait_release,
     )
     _install_processes(monkeypatch, [process])
-    monkeypatch.setattr("hearthstone_companion_under_test.overlay_manager.time.sleep", lambda _value: None)
+    patch_module_clock(monkeypatch, "hearthstone_companion_under_test.overlay_manager", sleep=lambda _value: None)
     manager.start()
     stop_result: list[dict[str, Any]] = []
     stop_thread = threading.Thread(target=lambda: stop_result.append(manager.stop(timeout=0.2)))
