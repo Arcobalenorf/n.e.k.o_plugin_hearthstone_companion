@@ -62,6 +62,16 @@ Get-ChildItem "$env:LOCALAPPDATA\Blizzard\Hearthstone" -Filter Power.log -Recurs
 
 查看 `card_catalog.degraded_reason`、`dataset.patch`、`checked_at` 和 `stale`。首次安装需要短暂下载公共当前卡池；超时、HTTP 429/5xx 或离线时，插件会保留旧缓存，不会中断日志监听。确认网络允许访问 `https://hsbg.cards`，并检查 `card_catalog_network_enabled=true`。不希望插件直连该服务时可关闭此项；统一工具仍会返回日志实际观测的实时局势，但卡牌规则依据会减少。少量旧式或不规则金卡 CardID 可能出现在 `missing_ids`；这表示没有可靠规则补全，不影响 Power.log 中的实时身材。
 
+## 已下载卡牌目录，但提示版本无法核实
+
+目录的补丁列表包含未来公告，不代表其中的数据已经上线。2026-11-25 UTC 核验时，官方现行版本是 S14 / 37.0.3，37.2 / S15 预告于 12 月 1 日上线；hsbg.cards 已把 37.2 列在公告第一项，但其 current 卡池没有可核实的补丁绑定。因此 `catalog_patch_unverified` 会保留卡名等参考，暂停基于当前卡牌规则的建议，不能仅靠刷新或等待把预告视为已上线。日志实时局势、金币和已观测费用不受影响。
+
+`catalog_patch_verification_expired` 表示资料核验有效期已结束；`catalog_pool_unverified` 表示来源没有确认返回的是 current 卡池。更新插件与已核实资料后再检查，不要通过修改状态码、扩大有效期或清空统计来绕过它。
+
+## 赛季规则或本地赛季统计暂停
+
+随包资料有日期边界，并在长期运行时重新检查。资料过期、尚未生效、来源无效或补丁不匹配时，相关规则不再参与建议；当前赛季也无法确认时，会停止展示当前赛季统计和新增记录，旧战绩仍保留。当前 S14 核验截止为 2026-12-01 UTC（不含当日），不会提前启用预告中的 S15，也不会在截止后继续把新对局记入 S14。安装已完成核验的新资料后恢复，不需要清空已有统计。
+
 ## 对手阵容看起来过时
 
 这是正常边界。Power.log 只能在公开观察到对手战团时记录，UI 和工具会显示 `last_seen_round` 并标记非当前。插件不会推测对手之后的购买、出售或强化。

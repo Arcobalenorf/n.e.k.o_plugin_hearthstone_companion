@@ -147,8 +147,12 @@ class DiagnosticTracker:
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
+            registration = asdict(self._tool_registration)
+            # Public snapshots cross the host RPC boundary, whose codec accepts
+            # JSON arrays but deliberately rejects Python tuples.
+            registration["missing"] = list(self._tool_registration.missing)
             return {
-                "tool_registration": asdict(self._tool_registration),
+                "tool_registration": registration,
                 "routes": {
                     name: asdict(value) for name, value in self._routes.items()
                 },

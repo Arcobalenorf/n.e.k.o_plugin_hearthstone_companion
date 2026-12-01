@@ -12,6 +12,7 @@ import time
 import tomllib
 import types
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -40,8 +41,42 @@ from hearthstone_companion_under_test.stats import BattlegroundsStats
 
 PACKAGE_NAME = "hearthstone_companion_under_test"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-NEKO_ROOT = PROJECT_ROOT.parent / "N.E.K.O"
-NEKO_PYTHON = NEKO_ROOT / ".venv" / "Scripts" / "python.exe"
+NEKO_ROOT = Path(os.environ.get("NEKO_SOURCE_ROOT") or PROJECT_ROOT.parent / "N.E.K.O")
+NEKO_PYTHON = Path(
+    os.environ.get("NEKO_PYTHON")
+    or NEKO_ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+)
+
+
+def _reviewed_season() -> dict[str, Any]:
+    """A fully reviewed fixture valid at the test's current UTC date."""
+    value = json.loads((PROJECT_ROOT / "data" / "battlegrounds-season.json").read_text(encoding="utf-8"))
+    today = datetime.now(timezone.utc).date()
+    value["verified_at"] = today.isoformat()
+    value["valid_until"] = (today + timedelta(days=7)).isoformat()
+    return value
+
+
+@pytest.mark.parametrize("dataset,reason", [
+    ({"patch_verified": False, "stale": False}, "card_catalog_patch_unverified"),
+    ({"patch_verified": True, "stale": True}, "card_catalog_stale"),
+])
+def test_complete_card_catalog_still_needs_current_verified_rules(monkeypatch, dataset, reason):
+    entry = _load_sdk_entry(monkeypatch)
+    evidence, missing, unresolved = entry._catalog_coverage_evidence(
+        {"available": True, "dataset": dataset, "observed_card_facts": {"BG_CARD": {"rules_text": "Reference"}}},
+        [{"card_id": "BG_CARD"}],
+        label="shop",
+    )
+    assert "shop_catalog_coverage_complete" in evidence
+    assert unresolved == []
+    assert reason in missing
+    capability = entry._advice_capability(
+        phase_available=True, candidates_observed=True, primary_evidence="live_shop",
+        evidence=evidence, missing=missing, unavailable_reason="no_live_shop",
+    )
+    assert capability["available"] is False
+    assert capability["status"] == "partial"
 
 
 def _host_parse_agent_replies(replies: list[str]) -> list[dict[str, Any]]:
@@ -9112,7 +9147,7 @@ def test_later_full_stats_snapshot_recovers_unconfirmed_compensation(monkeypatch
     plugin._stats_recovery_generation = 4
     plugin._stats_store_error_code = "stats:clear_compensation_unconfirmed"
     plugin._store_writer = Writer()
-    plugin._season = {"key": "S14"}
+    plugin._season = _reviewed_season()
     plugin.logger = types.SimpleNamespace(warning=lambda *_args: None)
 
     plugin._record_battlegrounds_result(
@@ -9156,7 +9191,7 @@ def test_earlier_stats_success_cannot_clear_newer_compensation_failure(monkeypat
     plugin._stats_recovery_generation = 0
     plugin._stats_store_error_code = ""
     plugin._store_writer = Writer()
-    plugin._season = {"key": "S14"}
+    plugin._season = _reviewed_season()
     plugin.logger = types.SimpleNamespace(warning=lambda *_args: None)
 
     plugin._record_battlegrounds_result(
@@ -9198,7 +9233,7 @@ def test_failed_full_stats_snapshot_does_not_recover_compensation(monkeypatch) -
     plugin._stats_recovery_generation = 2
     plugin._stats_store_error_code = "stats:clear_compensation_unconfirmed"
     plugin._store_writer = writer
-    plugin._season = {"key": "S14"}
+    plugin._season = _reviewed_season()
     plugin.logger = types.SimpleNamespace(warning=lambda *_args: None)
 
     plugin._record_battlegrounds_result(
@@ -9253,7 +9288,7 @@ def test_stats_recovery_callback_does_not_block_serial_clear_write(monkeypatch) 
     plugin._stats_recovery_generation = 0
     plugin._stats_store_error_code = "stats:clear_compensation_unconfirmed"
     plugin._store_writer = writer
-    plugin._season = {"key": "S14"}
+    plugin._season = _reviewed_season()
     plugin.logger = types.SimpleNamespace(warning=lambda *_args: None)
 
     plugin._record_battlegrounds_result(
@@ -9400,7 +9435,7 @@ def test_result_submit_failure_is_exposed_in_dashboard_storage_status(monkeypatc
     plugin.cfg = CompanionConfig()
     plugin._stats = BattlegroundsStats()
     plugin._stats_loaded = True
-    plugin._season = {"key": "S14"}
+    plugin._season = _reviewed_season()
     plugin._stats_submission_lock = threading.RLock()
     plugin._stats_store_error_code = ""
     plugin._store_writer = Writer()
@@ -9450,7 +9485,7 @@ def test_async_store_error_is_exposed_in_dashboard_storage_status(monkeypatch) -
     plugin = object.__new__(entry.HearthstoneCompanionPlugin)
     plugin.cfg = CompanionConfig()
     plugin._stats = BattlegroundsStats()
-    plugin._season = {"key": "S14"}
+    plugin._season = _reviewed_season()
     plugin._stats_store_error_code = ""
     plugin._store_writer = writer
     plugin._ensure_monitor = lambda: types.SimpleNamespace(
@@ -9547,7 +9582,7 @@ def test_dashboard_state_exposes_battlegrounds_live_detail_fields_to_hosted_ui(
     plugin._stats = BattlegroundsStats()
     plugin._stats_store_error_code = ""
     plugin._store_writer = types.SimpleNamespace(last_error_code=lambda: "")
-    plugin._season = {"key": "S14"}
+    plugin._season = _reviewed_season()
     plugin._ensure_monitor = lambda: types.SimpleNamespace(
         status=lambda: types.SimpleNamespace(to_dict=lambda: {"source_state": "watching"}),
         snapshot=lambda: snapshot,
@@ -10282,7 +10317,7 @@ def test_active_outputs_and_stats_require_monitor_applied_config(monkeypatch) ->
     plugin._stats_recovery_lock = threading.RLock()
     plugin._stats_recovery_generation = 0
     plugin._store_writer = Writer()
-    plugin._season = {"key": "S14"}
+    plugin._season = _reviewed_season()
     plugin.ctx = types.SimpleNamespace(_current_lanlan="兰兰A")
     plugin.push_message = lambda **kwargs: submitted.append(kwargs) or {"submitted": True}
     plugin.logger = types.SimpleNamespace(warning=lambda *_args: None)
@@ -10403,7 +10438,7 @@ def test_live_tools_fail_closed_while_log_path_change_is_reconciling(
         status=lambda: {"running": False},
         configure=lambda _config: None,
     )
-    plugin._season = {"key": "S14", "status": "bundled_static"}
+    plugin._season = _reviewed_season()
     plugin._stats = BattlegroundsStats()
     plugin._sync_active_game_context = lambda: None
     plugin.logger = types.SimpleNamespace(warning=lambda *_args: None)
@@ -10455,7 +10490,7 @@ def test_live_tools_fail_closed_while_log_path_change_is_reconciling(
 def test_battlegrounds_advice_separates_local_evidence_from_global_meta(monkeypatch) -> None:
     entry = _load_sdk_entry(monkeypatch)
     stats = BattlegroundsStats()
-    stats.record_game(season="season-14-36.2", mode="solo", placement=3, hero_id="BG_HERO_1")
+    stats.record_game(season="S14-36.2", mode="solo", placement=3, hero_id="BG_HERO_1")
     snapshot = GameSnapshot(
         mode="battlegrounds",
         phase="playing",
@@ -10468,7 +10503,7 @@ def test_battlegrounds_advice_separates_local_evidence_from_global_meta(monkeypa
     )
     plugin = types.SimpleNamespace(
         cfg=CompanionConfig(llm_do_not_disturb=True, llm_data_consent=True),
-        _season={"key": "season-14-36.2", "status": "bundled_static"},
+        _season=_reviewed_season(),
         _stats=stats,
         _ensure_monitor=lambda: types.SimpleNamespace(
             snapshot=lambda: snapshot,
@@ -10503,7 +10538,7 @@ def test_battlegrounds_advice_never_falls_back_to_constructed_state(monkeypatch)
     now = time.time()
     plugin = types.SimpleNamespace(
         cfg=CompanionConfig(llm_data_consent=True),
-        _season={"key": "season-14-36.2", "status": "bundled_static"},
+        _season=_reviewed_season(),
         _stats=BattlegroundsStats(),
         _ensure_monitor=lambda: types.SimpleNamespace(
             snapshot=lambda: snapshot,
@@ -10553,7 +10588,7 @@ def test_battlegrounds_advice_includes_attributed_observed_card_facts(monkeypatc
     )
     plugin = types.SimpleNamespace(
         cfg=CompanionConfig(llm_data_consent=True),
-        _season={"key": "S14-36.2", "status": "bundled_static"},
+        _season=_reviewed_season(),
         _stats=BattlegroundsStats(),
         _catalog=catalog,
         _catalog_status=lambda: {},
@@ -10627,7 +10662,7 @@ def test_battlegrounds_advice_fails_closed_when_consent_is_revoked_during_catalo
     now = time.time()
     plugin = types.SimpleNamespace(
         cfg=cfg,
-        _season={"key": "S14", "status": "bundled_static"},
+        _season=_reviewed_season(),
         _stats=BattlegroundsStats(),
         _catalog=Catalog(),
         _catalog_status=lambda: {},
@@ -10729,7 +10764,7 @@ def test_battlegrounds_advice_recaptures_when_catalog_wait_enters_combat(monkeyp
 
     plugin = types.SimpleNamespace(
         cfg=CompanionConfig(llm_data_consent=True),
-        _season={"key": "S14", "status": "bundled_static"},
+        _season=_reviewed_season(),
         _stats=BattlegroundsStats(),
         _catalog=Catalog(),
         _catalog_status=lambda: {},
@@ -10800,7 +10835,7 @@ def test_battlegrounds_advice_recaptures_freshness_after_catalog_wait(monkeypatc
 
     plugin = types.SimpleNamespace(
         cfg=CompanionConfig(llm_data_consent=True),
-        _season={"key": "S14", "status": "bundled_static"},
+        _season=_reviewed_season(),
         _stats=BattlegroundsStats(),
         _catalog=Catalog(),
         _catalog_status=lambda: {},
@@ -10848,7 +10883,7 @@ def test_non_live_fact_advice_topics_never_wait_for_catalog(monkeypatch, topic: 
 
     plugin = types.SimpleNamespace(
         cfg=CompanionConfig(llm_data_consent=True),
-        _season={"key": "S14", "status": "bundled_static"},
+        _season=_reviewed_season(),
         _stats=BattlegroundsStats(),
         _catalog=Catalog(),
         _catalog_status=lambda: {},
@@ -10899,7 +10934,7 @@ def test_battlegrounds_hero_comparison_requires_live_observed_choices(monkeypatc
         )
         plugin = types.SimpleNamespace(
             cfg=CompanionConfig(llm_data_consent=True),
-            _season={"key": "season-14-36.2", "status": "bundled_static"},
+            _season=_reviewed_season(),
             _stats=BattlegroundsStats(),
             _catalog=catalog,
             _ensure_monitor=lambda: types.SimpleNamespace(
@@ -10967,7 +11002,7 @@ def test_battlegrounds_hero_select_includes_candidate_catalog_facts(monkeypatch)
     )
     plugin = types.SimpleNamespace(
         cfg=CompanionConfig(llm_data_consent=True),
-        _season={"key": "season-14-36.2", "status": "bundled_static"},
+        _season=_reviewed_season(),
         _stats=BattlegroundsStats(),
         _catalog=catalog,
         _ensure_monitor=lambda: types.SimpleNamespace(
@@ -11080,7 +11115,7 @@ def test_battlegrounds_purchase_advice_requires_fresh_recruit_shop(monkeypatch) 
     )
     plugin = types.SimpleNamespace(
         cfg=CompanionConfig(llm_data_consent=True),
-        _season={"key": "season-14-36.2", "status": "bundled_static"},
+        _season=_reviewed_season(),
         _stats=BattlegroundsStats(),
         _catalog=catalog,
         _ensure_monitor=lambda: types.SimpleNamespace(
@@ -11183,7 +11218,7 @@ def test_battlegrounds_advice_rejects_old_round_economy_observations(
     )
     plugin = types.SimpleNamespace(
         cfg=CompanionConfig(llm_data_consent=True),
-        _season={"key": "season-14-36.2", "status": "bundled_static"},
+        _season=_reviewed_season(),
         _stats=BattlegroundsStats(),
         _catalog=types.SimpleNamespace(
             status=lambda: {"available": True},
@@ -11255,7 +11290,7 @@ def test_battlegrounds_advice_rejects_old_round_gold_observation(monkeypatch) ->
     )
     plugin = types.SimpleNamespace(
         cfg=CompanionConfig(llm_data_consent=True),
-        _season={"key": "season-14-36.2", "status": "bundled_static"},
+        _season=_reviewed_season(),
         _stats=BattlegroundsStats(),
         _catalog=types.SimpleNamespace(
             status=lambda: {"available": True},
@@ -11354,7 +11389,7 @@ def test_battlegrounds_shop_priority_survives_unknown_actual_costs(monkeypatch) 
     def advice_with_catalog(facts: dict[str, Any]) -> dict[str, Any]:
         plugin = types.SimpleNamespace(
             cfg=CompanionConfig(llm_data_consent=True),
-            _season={"key": "season-14-36.2", "status": "bundled_static"},
+            _season=_reviewed_season(),
             _stats=BattlegroundsStats(),
             _catalog=types.SimpleNamespace(
                 status=lambda: {"available": True},
@@ -11480,7 +11515,7 @@ def test_battlegrounds_combat_contract_hides_shop_and_allows_only_board_commenta
     )
     plugin = types.SimpleNamespace(
         cfg=CompanionConfig(llm_data_consent=True),
-        _season={"key": "season-14-36.2", "status": "bundled_static"},
+        _season=_reviewed_season(),
         _stats=BattlegroundsStats(),
         _catalog=catalog,
         _ensure_monitor=lambda: types.SimpleNamespace(
@@ -11519,8 +11554,8 @@ def test_battlegrounds_combat_contract_hides_shop_and_allows_only_board_commenta
 def test_hero_performance_targets_current_local_hero_sample(monkeypatch) -> None:
     entry = _load_sdk_entry(monkeypatch)
     stats = BattlegroundsStats()
-    stats.record_game(season="season-14-36.2", mode="solo", placement=1, hero_id="BG_OTHER")
-    stats.record_game(season="season-14-36.2", mode="solo", placement=3, hero_id="BG_CURRENT")
+    stats.record_game(season="S14-36.2", mode="solo", placement=1, hero_id="BG_OTHER")
+    stats.record_game(season="S14-36.2", mode="solo", placement=3, hero_id="BG_CURRENT")
     now = time.time()
     snapshot = GameSnapshot(
         mode="battlegrounds",
@@ -11541,7 +11576,7 @@ def test_hero_performance_targets_current_local_hero_sample(monkeypatch) -> None
     )
     plugin = types.SimpleNamespace(
         cfg=CompanionConfig(llm_data_consent=True),
-        _season={"key": "season-14-36.2", "status": "bundled_static"},
+        _season=_reviewed_season(),
         _stats=stats,
         _ensure_monitor=lambda: types.SimpleNamespace(
             snapshot=lambda: snapshot,
@@ -11573,7 +11608,7 @@ def test_stale_hero_performance_does_not_expose_snapshot_identity(monkeypatch) -
     entry = _load_sdk_entry(monkeypatch)
     stats = BattlegroundsStats()
     stats.record_game(
-        season="season-14-36.2",
+        season="S14-36.2",
         mode="solo",
         placement=2,
         hero_id="BG_STALE_HERO",
@@ -11598,7 +11633,7 @@ def test_stale_hero_performance_does_not_expose_snapshot_identity(monkeypatch) -
     )
     plugin = types.SimpleNamespace(
         cfg=CompanionConfig(llm_data_consent=True),
-        _season={"key": "season-14-36.2", "status": "bundled_static"},
+        _season=_reviewed_season(),
         _stats=stats,
         _ensure_monitor=lambda: types.SimpleNamespace(
             snapshot=lambda: snapshot,
@@ -11633,13 +11668,7 @@ def test_stale_hero_performance_does_not_expose_snapshot_identity(monkeypatch) -
 def test_stale_snapshot_does_not_affect_verified_season_meta(monkeypatch) -> None:
     entry = _load_sdk_entry(monkeypatch)
     stale_at = time.time() - 3600.0
-    season = {
-        "key": "season-14-36.2",
-        "season": 14,
-        "status": "bundled_static",
-        "verified_at": "2026-08-21",
-        "source_url": "https://hearthstone.blizzard.com/news/season-14",
-    }
+    season = _reviewed_season()
     snapshot = GameSnapshot(
         mode="battlegrounds",
         phase="recruit",
@@ -11671,7 +11700,10 @@ def test_stale_snapshot_does_not_affect_verified_season_meta(monkeypatch) -> Non
     )
 
     assert result["available"] is True
-    assert result["season_rules"] == season
+    assert result["season_rules"]["rules_current"] is True
+    assert result["season_rules"]["patch"] == season["patch"]
+    assert result["season_rules"]["mechanics"] == season["mechanics"]
+    assert "next_season_announcement" not in result["season_rules"]
     assert result["local_season_stats"] == {}
     assert all(
         capability["unresolved_catalog_ids"] == []
@@ -11683,11 +11715,11 @@ def test_stale_snapshot_does_not_affect_verified_season_meta(monkeypatch) -> Non
 def test_post_game_does_not_treat_historical_aggregate_as_recent_game(monkeypatch) -> None:
     entry = _load_sdk_entry(monkeypatch)
     stats = BattlegroundsStats()
-    stats.record_game(season="season-14-36.2", mode="solo", placement=2, hero_id="BG_OLD")
+    stats.record_game(season="S14-36.2", mode="solo", placement=2, hero_id="BG_OLD")
     snapshot = GameSnapshot(mode="unknown", phase="idle")
     plugin = types.SimpleNamespace(
         cfg=CompanionConfig(llm_data_consent=True),
-        _season={"key": "season-14-36.2", "status": "bundled_static"},
+        _season=_reviewed_season(),
         _stats=stats,
         _ensure_monitor=lambda: types.SimpleNamespace(
             snapshot=lambda: snapshot,
@@ -11738,7 +11770,7 @@ def test_post_game_requires_a_recent_ended_snapshot(monkeypatch) -> None:
     def result_at(last_event_at: float) -> dict[str, Any]:
         plugin = types.SimpleNamespace(
             cfg=CompanionConfig(llm_data_consent=True),
-            _season={"key": "season-14-36.2", "status": "bundled_static"},
+            _season=_reviewed_season(),
             _stats=BattlegroundsStats(),
             _ensure_monitor=lambda: types.SimpleNamespace(
                 snapshot=lambda: snapshot,
@@ -11839,7 +11871,7 @@ def test_sanitized_diagnostic_export_excludes_paths_identities_and_card_details(
     assert export_path == tmp_path / "diagnostics" / "hearthstone-diagnostics.json"
     assert result["filename"] == "hearthstone-diagnostics.json"
     assert report["schema"] == "hearthstone_companion_diagnostics_v1"
-    assert report["plugin_version"] == "0.4.2"
+    assert report["plugin_version"] == "0.5.0"
     assert report["health"]["snapshot"] == {
         "source_generation": 6,
         "revision": 9,
@@ -11888,7 +11920,7 @@ def test_dashboard_health_exposes_freshness_revision_and_route_codes(monkeypatch
     plugin._stats = BattlegroundsStats()
     plugin._stats_store_error_code = ""
     plugin._store_writer = types.SimpleNamespace(last_error_code=lambda: "")
-    plugin._season = {"key": "S14"}
+    plugin._season = _reviewed_season()
     plugin._ensure_monitor = lambda: types.SimpleNamespace(
         capture=lambda: (snapshot, status, 3)
     )

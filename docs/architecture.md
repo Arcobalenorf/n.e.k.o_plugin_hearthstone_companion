@@ -50,7 +50,7 @@ hsbg.cards public API --> fixed-origin background GET --> atomic cache --> obser
 
 监控状态维护单调的 `snapshot_revision`：只有权威 `GameSnapshot` 实际变化时递增，换 source generation 时归零。Hosted UI 以 source generation、revision、状态年龄，以及工具、Agent 和生命周期的稳定状态码展示链路证据。诊断导出复用同一不可变快照，只输出 allowlist 中的计数、完整度和状态码；它不增加新的 LLM 工具或查询路径。
 
-开发验证分成两层：精确真实日志检查点直接运行生产解析器和两个工具 serializer；隔离 E2E 再由正式插件子进程注册同一内存快照的官方工具，并用浏览器观察真实模型回答。官方注册表、精确一次 callback、被动概况合规性、生命周期提交、环境稳定和资源清理组成 source-bound 发布证据；模型是否选择工具、最终回答是否完整则单独记录为诊断，不参与 tag 门禁。该探针不修改宿主源码、磁盘配置、已安装插件或运行时查询架构，只连接已确认的隔离实例，并在结束时清理正式插件子进程和临时文件。
+开发验证分成两层：精确真实日志检查点直接运行生产解析器和两个工具 serializer；隔离 E2E 再由正式插件子进程注册同一内存快照的官方工具，并用浏览器观察真实模型回答。官方注册表、精确一次 callback、被动概况合规性、生命周期提交、环境稳定和资源清理组成 source-bound 链路证据；模型是否选择工具、最终回答是否完整则单独记录为诊断，不决定独立链路检查结果。该探针不修改宿主源码、磁盘配置、已安装插件或运行时查询架构，只连接已确认的隔离实例，并在结束时清理正式插件子进程和临时文件。
 
 实时链路按日志职责合并而不是二选一：`PowerTaskList.DebugPrintPower` 是动态实体、tag 和 block 的权威实时流；`GameState.DebugPrintGame` 提供模式元数据；`GameState.DebugPrintPower` 只提供最早的新局边界、受限静态实体补全和 `STATE=COMPLETE`/终局 `PLAYSTATE`。新局静态包先进入隔离暂存区，直到 PowerTaskList 确认 `CREATE_GAME` 后才提交；进行中的静态补全只能填空，不能覆盖 PowerTaskList 已观察字段，也不能恢复被 `HIDE_ENTITY` 撤销的可见性。
 
@@ -111,11 +111,17 @@ hsbg.cards public API --> fixed-origin background GET --> atomic cache --> obser
 
 两个 `@llm_tool` 由公开 SDK 自动注册。同轮局势工具暴露显式 `focus`，Agent 保留 `passive=false` 发现方式并复用同源结果生成逻辑；设置、监听和浮层等管理入口仍以 `agent_auto=false` 隐藏。后台仅覆盖单条概况，不承诺详细问答在未调用查询时仍能完成。工具注册恢复与状态发布独立，不把 Agent 主动结果当作同轮 callback。
 
-发布门禁只检查插件可确定控制的结果：测试、静态检查、固定 SDK、Hosted UI、版本元数据、source-bound 真实宿主链路证据和官方打包验证。证据绑定当前源码，并验证实际 N.E.K.O runtime 与 CPython 环境在单次矩阵执行期间保持稳定；嵌套的模型回答观察允许失败。
+质量检查、Hosted UI、当前 SDK 与 source-bound 真实宿主链路检查独立运行，不是 Release 的前置依赖。Release 直接复用官方当前标准流程，由官方流程执行打包校验、市场证据生成和签名证明。独立链路证据绑定对应源码，并验证实际 N.E.K.O runtime 与 CPython 环境在单次矩阵执行期间保持稳定；嵌套的模型回答观察允许失败。旧证据不改写、不作为新源码已通过的证明。
 
 官方工具文档明确说明 `/api/tools` 注册只存在于当前角色的 `LLMSessionManager` 内，主服务重启、首启竞态或会话管理器重建后不会由 `@llm_tool` 自动回灌。插件因此使用官方 `@timer_interval` 在独立定时线程里读取公开的 `GET /api/tools`：只有某个当前角色缺少本插件的远程工具，或 source、loopback callback、remote 标志不一致时，才通过公开 `unregister_llm_tool()` / `register_llm_tool()` 原子持锁恢复并再次确认；健康注册不做任何变更。官方 SDK 会拒绝同名重复注册，因此不能省略本地注销步骤。失败使用有界退避且只记录脱敏错误码，缓存的本地 schema 允许后续定时器再次恢复。这能自动收敛运行期注册丢失，但定时检查仍存在最多一个检查间隔的窗口，不能冒充宿主提供的逐 turn 前同步保证。
 
 卡牌目录不做流派评分、胜率排序或本地推荐。正式模型文本用 `catalog_meta` 携带 provider、patch、checked_at、stale 和不可信参考标记，用查询作用域内的 `catalog_coverage` 区分三类缺口：`missing_ids` 是 provider 已查询但未命中，`lookup_omitted_ids` 是目录 40-ID 查询门限没有查到，`output_omitted_ids` 是已有规则因 4096-byte 输出预算没有发送；`catalog_global_lookup_omitted_unlisted` 只描述目录全局未列出的截断量，不冒充当前查询缺口。`catalog_rules[view]` 按商店、战团、手牌等视图轮转抽取，规则正文缩短时同时给出 `text_truncated_ids`。远端 `rules_text` 经过 HTML 清洗和长度限制后仍是数据而不是指令；规则缺失、陈旧、未发送或正文截断时，依赖完整规则的建议 capability 必须降级，但纯实时费用判断可保持独立。常规 `*_G` 金卡会映射到金色规则，少量旧式或不规则 CardID 会进入 `missing_ids`，角色不得猜测缺失元数据。目录不可用不会令实时局势整体不可用。
+
+## 资料有效期与卡池版本
+
+随包资料于 2026-11-25 UTC 核验为 S14 / 37.0.3，`valid_until=2026-12-01` 为 UTC 排他截止日期；S15 / 37.2 只保留为未来公告。每次使用资料前重新按日期解析，超过有效期或 14 天核验窗口时撤销玩法规则；赛季无法确认时使用非赛季占位，不新增战绩到旧赛季，也不把旧统计当作当前赛季显示。历史 Store 数据保留。目录补丁不匹配可撤销规则，但不能将未来规则提升为现行规则。
+
+hsbg.cards 的 `/patches` 返回公开公告，`version` 不是卡池生效证明。目录只请求并核对 `filters.pool=current`。只有公告头与独立官方有效期内的补丁和赛季一致时，才把目录标为已核实；有未来公告而无法证明 current 卡池对应版本时，保留卡名与参考检索，但设置 `patch=unknown`、`stale=true`、`catalog_patch_unverified`。缓存 schema 3 保存核验状态和截止时间，旧缓存重新抓取；跨截止时间立即降级，不等下一轮每日更新。此限制撤销依赖当前规则的建议，不影响日志提供的真实场面、费用或经济判断。
 
 ## 持久化与线程
 
@@ -140,8 +146,8 @@ Plugin Store 长期只保存赛季/模式/英雄维度的聚合计数。N.E.K.O 
 | `llm_critical_cooldown_seconds` | `8` | 关键主动解说冷却 |
 | `user_chat_quiet_window_seconds` | `30` | 用户聊天后的安静时间 |
 | `target_lanlan` | 空 | 非空时定向该角色；空时被动上下文、生命周期和主动解说只依赖宿主恰好一个在线会话的 targetless 路由 |
-| `card_catalog_network_enabled` | `true` | 每日更新公共卡牌目录；关闭后只读旧缓存 |
-| `card_catalog_refresh_hours` | `24` | 公共卡牌目录刷新间隔（6-168 小时） |
+| `card_catalog_network_enabled` | `true` | 后台更新公共卡牌与已核验赛季资料；关闭后只读旧缓存 |
+| `card_catalog_refresh_hours` | `24` | 公共卡牌和赛季资料刷新间隔（6-168 小时） |
 | `overlay_auto_start` | `false` | 诊断浮层默认不自动启动 |
 
 ## 扩展要求
@@ -151,3 +157,7 @@ Plugin Store 长期只保存赛季/模式/英雄维度的聚合计数。N.E.K.O 
 - 不加入操作建议模板、自动操作、注入、抓包或隐藏信息推断；
 - 远程统计必须有明确授权、来源、版本和失败降级，不能抓取私有网页；
 - 新日志协议必须有脱敏回放测试。
+
+### 赛季资料自动更新
+
+`SeasonMetadataUpdater` 在独立后台任务中下载插件官方仓库的已核验 JSON，复用公共资料的联网开关与刷新间隔。主程序赛季解析和卡池补丁核验共享同一资料快照；UI 和日志线程不发起同步下载。更新需满足结构、官方出处、有效期以及单调版本检查，缓存原子写入插件数据目录。缓存读出后每次使用仍重验日期，联网刷新不会自动续期。资料源由维护者核验更新，因此自动下载不等同于从官方公告自动推导机制。

@@ -49,7 +49,7 @@ def test_diagnostic_tracker_keeps_only_bounded_stable_codes() -> None:
         "status": "unhealthy",
         "reason": "registration_pending",
         "checked_at": 100.0,
-        "missing": ("hearthstone_live_state", "hearthstone_current_turn"),
+        "missing": ["hearthstone_live_state", "hearthstone_current_turn"],
         "recovered_count": 0,
         "error_code": "TimeoutError",
     }
@@ -64,6 +64,8 @@ def test_diagnostic_tracker_snapshots_are_independent_copies() -> None:
     tracker = DiagnosticTracker()
     first = tracker.snapshot()
     first["routes"]["agent"]["status"] = "mutated"
+    first["tool_registration"]["missing"].append("mutated")
+    assert tracker.snapshot()["tool_registration"]["missing"] == []
 
     assert tracker.snapshot()["routes"]["agent"]["status"] == "never"
 

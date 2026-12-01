@@ -61,7 +61,7 @@ def _runtime() -> dict[str, object]:
             "root_tree": runtime_contract["root_git_tree"],
             "file_count": runtime_contract["source_file_count"],
         },
-        "app_version": "0.9.0",
+        "app_version": "0.9.1",
         "sdk_version": "0.1.0",
         "sha256_before": runtime_contract["final_sha256"],
         "sha256_after": runtime_contract["final_sha256"],
@@ -295,13 +295,10 @@ def test_model_answer_failures_do_not_block_deterministic_chain_evidence() -> No
     validate_matrix(_matrix(), source_sha256=SOURCE_SHA256)
 
 
-def _repeated_release_matrix(repeats: int = 2) -> tuple[dict, str]:
-    evidence = json.loads(
-        (Path(__file__).resolve().parents[1] / ".github/e2e-evidence/v0.4.1.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    matrix = evidence["matrix"]
+def _repeated_fixture_matrix(repeats: int = 2) -> tuple[dict, str]:
+    # Exercise the current validator with an explicitly synthetic fixture.
+    # Historical real-host records remain unchanged and must not be relabelled.
+    matrix = _matrix()
     matrix.setdefault("execution", {})["repeats"] = repeats
     for case in matrix["cases"]:
         for name, lane in case["lanes"].items():
@@ -318,12 +315,12 @@ def _repeated_release_matrix(repeats: int = 2) -> tuple[dict, str]:
                 for index in range(1, repeats + 1)
             ]
             case["lanes"][name] = neko_answer_isolated_matrix._aggregate_attempts(attempts)
-    return matrix, evidence["source_sha256"]
+    return matrix, SOURCE_SHA256
 
 
 @pytest.mark.parametrize("repeats", (1, 2))
-def test_repeated_real_release_evidence_validates_every_attempt(repeats: int) -> None:
-    matrix, source_sha256 = _repeated_release_matrix(repeats)
+def test_repeated_matrix_fixture_validates_every_attempt(repeats: int) -> None:
+    matrix, source_sha256 = _repeated_fixture_matrix(repeats)
     assert all("repeats" not in edge for edge in matrix["lifecycle_edges"])
     validate_matrix(matrix, source_sha256=source_sha256)
 
@@ -333,7 +330,7 @@ def test_repeated_real_release_evidence_validates_every_attempt(repeats: int) ->
 def test_earlier_repeated_failure_cannot_be_hidden_by_last_success(
     location: str, failure: str
 ) -> None:
-    matrix, source_sha256 = _repeated_release_matrix()
+    matrix, source_sha256 = _repeated_fixture_matrix()
     lane = matrix["cases"][0]["lanes"][location]
     attempt = lane["repeats"][0]
     if failure == "probe":
@@ -365,7 +362,7 @@ def test_earlier_repeated_failure_cannot_be_hidden_by_last_success(
     ],
 )
 def test_repeated_evidence_requires_complete_consistent_attempts(mutate: Callable) -> None:
-    matrix, source_sha256 = _repeated_release_matrix()
+    matrix, source_sha256 = _repeated_fixture_matrix()
     mutate(matrix)
     with pytest.raises(EvidenceError, match="matrix_repeats_invalid"):
         validate_matrix(matrix, source_sha256=source_sha256)
@@ -373,7 +370,7 @@ def test_repeated_evidence_requires_complete_consistent_attempts(mutate: Callabl
 
 @pytest.mark.parametrize("answer_status", ("FAIL", "UNVERIFIED"))
 def test_repeated_answer_observations_remain_nonblocking(answer_status: str) -> None:
-    matrix, source_sha256 = _repeated_release_matrix()
+    matrix, source_sha256 = _repeated_fixture_matrix()
     case = matrix["cases"][0]["lanes"]["query"]["repeats"][0]["probe"]["cases"][0]
     case["answer_observation_status"] = answer_status
     validate_matrix(matrix, source_sha256=source_sha256)
@@ -585,12 +582,37 @@ def test_release_constants_match_probe_protocol() -> None:
     )
 
 
-def test_release_workflow_uses_the_evidence_pinned_neko_revision() -> None:
+def test_current_sdk_checks_use_the_evidence_pinned_neko_revision() -> None:
     workflow = (
         Path(__file__).resolve().parents[1] / ".github" / "workflows" / "release.yml"
     ).read_text(encoding="utf-8")
     revision = release_evidence.EXPECTED_NEKO_REVISION
 
-    assert f"ref: {revision}" in workflow
-    assert f"plugin-market-release.yml@{revision}" in workflow
-    assert f"neko-ref: {revision}" in workflow
+    # Current CLI requires the exact @main caller; reproducible SDK/Hosted
+    # checks and the evidence input contract pin the revision actually tested.
+    assert "plugin-market-release.yml@main" in workflow
+    assert "neko-ref: main" in workflow
+    workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+    for name in ("stable-sdk.yml", "quality.yml"):
+        assert f"ref: {revision}" in (workflows / name).read_text(encoding="utf-8")
+    assert release_evidence._expected_runtime_asset_contract()["neko_revision"] == revision
+
+
+def test_old_host_evidence_is_not_accepted_for_current_release() -> None:
+    old_revision = "50e23ac5403fcddc96e0dfb9fc78075f32a2428e"
+    matrix = _matrix()
+    matrix["runtime"]["neko_source"].update(
+        expected_revision=old_revision,
+        revision_before=old_revision,
+        revision_after=old_revision,
+    )
+    with pytest.raises(EvidenceError):
+        validate_matrix(matrix, source_sha256=SOURCE_SHA256)
+
+
+def test_archived_real_host_record_is_preserved_but_not_current_release_evidence() -> None:
+    archive = Path(__file__).resolve().parents[1] / ".github/e2e-evidence/v0.4.1.json"
+    evidence = json.loads(archive.read_text(encoding="utf-8"))
+    assert evidence["neko_revision"] == "50e23ac5403fcddc96e0dfb9fc78075f32a2428e"
+    with pytest.raises(EvidenceError):
+        validate_matrix(evidence["matrix"], source_sha256=evidence["source_sha256"])

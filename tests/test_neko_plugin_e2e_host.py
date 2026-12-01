@@ -696,7 +696,7 @@ def test_activation_refreshes_passive_context_before_opening_epoch(
         return "a" * 64
 
     monkeypatch.setattr(controller, "_wait_case_ready", ready)
-    monkeypatch.setattr(controller, "_trigger_entry", trigger)
+    monkeypatch.setattr(controller, "_trigger_timer", trigger)
     monkeypatch.setattr(controller, "_route_diagnostics", routes)
     monkeypatch.setattr(controller, "_wait_lifecycle_submission", wait_lifecycle)
     monkeypatch.setattr(controller, "_tool_fact_expectation", tool_fact_expectation)
@@ -738,7 +738,7 @@ def test_normal_checkpoint_activation_rejects_multiple_resumed_submissions(
         return 2
 
     monkeypatch.setattr(controller, "_wait_case_ready", ready)
-    monkeypatch.setattr(controller, "_trigger_entry", trigger)
+    monkeypatch.setattr(controller, "_trigger_timer", trigger)
     monkeypatch.setattr(controller, "_route_diagnostics", routes)
     monkeypatch.setattr(controller, "_wait_lifecycle_submission", wait_lifecycle)
 
@@ -762,6 +762,7 @@ def test_activation_fails_closed_when_passive_context_refresh_is_unavailable(
         return {}
 
     monkeypatch.setattr(controller, "_wait_case_ready", ready)
+    monkeypatch.setattr(controller, "_trigger_timer", trigger)
     monkeypatch.setattr(controller, "_trigger_entry", trigger)
 
     with pytest.raises(TimeoutError, match="checkpoint_context_refresh_failed"):
@@ -787,6 +788,35 @@ def test_failed_log_replace_removes_staging_file(
 
     assert not staging.exists()
     assert controller.options.active_log.read_bytes() == b"old"
+
+
+def test_trigger_entry_failure_records_only_exception_category(tmp_path: Path, monkeypatch) -> None:
+    controller = _controller(tmp_path)
+
+    class PluginHost:
+        def is_alive(self):
+            return True
+
+        async def trigger(self, entry_id, args, timeout):
+            raise RuntimeError("PRIVATE_ROLE PRIVATE_LOG_PATH PRIVATE_TOKEN")
+
+    monkeypatch.setattr(controller, "_plugin_host", lambda: PluginHost())
+    assert asyncio.run(controller._trigger_entry("get_status", {})) == {}
+    assert controller._last_entry_error == "runtime_error"
+
+
+def test_sdk_error_category_does_not_expose_remote_error_messages() -> None:
+    class PluginExecutionError(Exception):
+        pass
+
+    error = PluginExecutionError("PRIVATE_ROLE PRIVATE_LOG_PATH PRIVATE_TOKEN")
+    assert host._exception_category(error) == "plugin_execution_error"
+    cause = RuntimeError("PRIVATE_REMOTE_MESSAGE")
+    cause.code = "SERIALIZATION_FAILED"
+    error.__cause__ = cause
+    assert host._exception_category(error) == "plugin_serialization_error"
+    cause.code = "PRIVATE_UNKNOWN_CODE"
+    assert host._exception_category(error) == "plugin_execution_error"
 
 
 def test_tool_call_recorder_preserves_and_separates_epochs() -> None:
@@ -1197,7 +1227,13 @@ def test_every_control_route_rejects_missing_token(
     server = types.ModuleType("plugin.server")
     server.__path__ = []
     http_app = types.ModuleType("plugin.server.http_app")
-    http_app.build_plugin_server_app = lambda **_kwargs: app
+    factory_calls = []
+
+    def build_plugin_server_app(**kwargs):
+        factory_calls.append(kwargs)
+        return app
+
+    http_app.build_plugin_server_app = build_plugin_server_app
     plugin.server = server
     server.http_app = http_app
     monkeypatch.setitem(sys.modules, "fastapi", fastapi)
@@ -1207,6 +1243,9 @@ def test_every_control_route_rejects_missing_token(
 
     controller = _controller(tmp_path)
     host._build_app(controller, controller.recorder)
+    assert factory_calls == [{
+        "title": "N.E.K.O Hearthstone E2E Plugin Server", "manage_lifecycle": True,
+    }]
     invocations = (
         (app.routes[("GET", f"{host.CONTROL_PREFIX}/health")], (None,)),
         (app.routes[("POST", f"{host.CONTROL_PREFIX}/activate")], ({}, None)),
@@ -1227,4 +1266,41 @@ def test_every_control_route_rejects_missing_token(
             assert caught.value.status_code == 403
             assert caught.value.detail == "forbidden"
 
+        async def broken_activation(*_args, **_kwargs):
+            controller._activation_stage = "replace_log"
+            raise PermissionError("PRIVATE_ROLE PRIVATE_LOG_PATH PRIVATE_TOKEN")
+
+        monkeypatch.setattr(controller, "activate", broken_activation)
+        with pytest.raises(FakeHTTPException) as caught:
+            await app.routes[("POST", f"{host.CONTROL_PREFIX}/activate")](
+                {"case_id": "constructed_round_v1", "checkpoint_copy": "checkpoint.log", "lane": "query"},
+                TOKEN,
+            )
+        assert caught.value.status_code == 500
+        assert caught.value.detail == {
+            "reason": "checkpoint_internal_error", "error_code": "permission_error", "stage": "replace_log",
+        }
+        assert "PRIVATE" not in str(caught.value.detail)
+
     asyncio.run(exercise())
+
+
+def test_timer_uses_registered_custom_event_transport(tmp_path: Path, monkeypatch) -> None:
+    controller = _controller(tmp_path)
+    calls = []
+
+    class PluginHost:
+        def is_alive(self):
+            return True
+
+        async def trigger(self, *_args, **_kwargs):
+            raise AssertionError("timer must not use plugin_entry transport")
+
+        async def trigger_custom_event(self, event_type, event_id, arguments, timeout):
+            calls.append((event_type, event_id, arguments, timeout))
+            return {"data": {"refreshed": True}}
+
+    monkeypatch.setattr(controller, "_plugin_host", lambda: PluginHost())
+    result = asyncio.run(controller._trigger_timer("live_state_context_refresh", {}))
+    assert result == {"data": {"refreshed": True}}
+    assert calls == [("timer", "live_state_context_refresh", {}, 5.0)]

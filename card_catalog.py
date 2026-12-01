@@ -3,10 +3,12 @@ from __future__ import annotations
 import gzip
 import json
 import os
+import re
 import socket
 import threading
 import time
 from collections import Counter
+from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -15,20 +17,21 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .models import BattlegroundsSnapshot
+from .season import load_current_battlegrounds_season
 
 _PROVIDER = "hsbg.cards"
 _ORIGIN = "https://hsbg.cards"
 _API_ROOT = f"{_ORIGIN}/api/v1"
 _ATTRIBUTION_URL = f"{_ORIGIN}/about"
 _TERMS_URL = f"{_ORIGIN}/terms"
-_CACHE_SCHEMA = 2
+_CACHE_SCHEMA = 3
 _MAX_CACHE_BYTES = 12 * 1024 * 1024
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 _MAX_CARDS = 5_000
 _MAX_CHILD_RELATIONSHIPS = 32
 _PAGE_SIZE = 100
 _USER_AGENT = (
-    "NEKO-Hearthstone-Companion/0.4.2 "
+    "NEKO-Hearthstone-Companion/0.5.0 "
     "(+https://github.com/Arcobalenorf/n.e.k.o_plugin_hearthstone_companion)"
 )
 
@@ -182,12 +185,15 @@ class BattlegroundsCardCatalog:
         network_enabled: bool = True,
         refresh_hours: float = 24.0,
         now: Callable[[], float] = time.time,
+        season_snapshot: Callable[[], Mapping[str, Any]] | None = None,
     ) -> None:
         self.cache_file = Path(cache_file)
         self.logger = logger
         self._network_enabled = bool(network_enabled)
         self._refresh_hours = max(6.0, min(168.0, float(refresh_hours)))
         self._now = now
+        self._season_snapshot = season_snapshot
+        self._last_season_identity: tuple[Any, ...] | None = None
         self._lock = threading.RLock()
         self._lifecycle_lock = threading.RLock()
         self._stop_event = threading.Event()
@@ -202,6 +208,9 @@ class BattlegroundsCardCatalog:
         self._hero_power_by_hero_provider_id: dict[int, dict[str, Any]] = {}
         self._patch = ""
         self._season = ""
+        self._patch_valid_until = 0.0
+        self._patch_verified = False
+        self._latest_patch_notes = ""
         self._fetched_at = 0.0
         self._checked_at = 0.0
         self._last_error_code = ""
@@ -283,6 +292,17 @@ class BattlegroundsCardCatalog:
         wake_event.set()
 
     def _seconds_until_refresh(self) -> float:
+        # Reading the shared metadata snapshot never performs network I/O.
+        # A new reviewed season should not wait for yesterday's card interval.
+        if self._season_snapshot is not None:
+            active = self._season_snapshot()
+            identity = tuple(active.get(key) for key in (
+                "key", "patch", "season", "verified_at", "valid_until", "rules_current",
+            ))
+            with self._lock:
+                if self._last_season_identity is not None and identity != self._last_season_identity:
+                    self._force_refresh = True
+                self._last_season_identity = identity
         with self._lock:
             if self._force_refresh:
                 return 0.0
@@ -328,9 +348,9 @@ class BattlegroundsCardCatalog:
                                 return
                     if not self._finish_fetch_attempt(generation, stop_event, attempt):
                         return
-                    wait_seconds = min(max(0.1, self._seconds_until_refresh()), 3600.0)
+                    wait_seconds = min(max(0.1, self._seconds_until_refresh()), 60.0 if self._season_snapshot else 3600.0)
                 else:
-                    wait_seconds = min(max(0.1, self._seconds_until_refresh()), 3600.0)
+                    wait_seconds = min(max(0.1, self._seconds_until_refresh()), 60.0 if self._season_snapshot else 3600.0)
                 ready_event.set()
                 wake_event.wait(wait_seconds)
                 wake_event.clear()
@@ -478,7 +498,7 @@ class BattlegroundsCardCatalog:
         stop_event: threading.Event,
     ) -> dict[str, Any]:
         self._ensure_fetch_allowed(stop_event)
-        patch, season = self._fetch_patch()
+        patch, season, valid_until, verified, latest_notes = self._fetch_patch()
         self._ensure_fetch_allowed(stop_event)
         cards = self._fetch_current_cards(stop_event=stop_event)
         if not cards:
@@ -488,6 +508,9 @@ class BattlegroundsCardCatalog:
             "provider": _PROVIDER,
             "patch": patch,
             "season": season,
+            "patch_valid_until": valid_until,
+            "patch_verified": verified,
+            "latest_patch_notes": latest_notes,
             "fetched_at": checked_at,
             "checked_at": checked_at,
             "cards": cards,
@@ -509,16 +532,50 @@ class BattlegroundsCardCatalog:
             else min(3600.0, self._retry_delay_seconds * 3.0)
         )
 
-    def _fetch_patch(self) -> tuple[str, str]:
+    def _fetch_patch(self) -> tuple[str, str, float, bool, str]:
         payload = self._request_json("/patches", {}, maximum_bytes=512 * 1024)
         rows = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
             raise CatalogError("invalid_patch_schema")
-        patch = _text(rows[0].get("currentPatch"), 32)
-        season = _text(rows[0].get("season"), 80)
-        if not patch:
+        latest_notes = rows[0].get("version")
+        if not isinstance(latest_notes, str) or re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){1,3}", latest_notes) is None:
             raise CatalogError("invalid_patch_schema")
-        return patch, season
+        # /patches lists published articles, including announcements for patches
+        # that have not launched. publishedAt is NOT a game deployment date.
+        now = datetime.fromtimestamp(self._now(), tz=timezone.utc)
+        active = (
+            self._season_snapshot()
+            if self._season_snapshot is not None
+            else load_current_battlegrounds_season(today=now.date())
+        )
+        try:
+            valid_until = datetime.fromisoformat(str(active.get("valid_until") or ""))
+            valid_until_epoch = (
+                valid_until.replace(tzinfo=timezone.utc)
+                if valid_until.tzinfo is None else valid_until.astimezone(timezone.utc)
+            ).timestamp()
+        except (ValueError, OverflowError):
+            valid_until_epoch = 0.0
+        active_patch = str(active.get("patch") or "")
+        expected_season = f"Season {active.get('season')}"
+        matching = [row for row in rows if isinstance(row, dict) and row.get("version") == active_patch]
+        verified = bool(
+            active.get("rules_current") is True
+            and valid_until_epoch > self._now()
+            and len(matching) == 1
+            and matching[0].get("season") == expected_season
+            and latest_notes == active_patch
+        )
+        # The API cannot bind /cards?pool=current to a historical patch. If the
+        # newest article is a preview, preserve reference lookup but do not label
+        # that pool with either the preview version or an assumed live version.
+        return (
+            active_patch if verified else "unknown",
+            expected_season if verified else "unknown",
+            valid_until_epoch,
+            verified,
+            latest_notes,
+        )
 
     def _fetch_current_cards(
         self,
@@ -541,8 +598,11 @@ class BattlegroundsCardCatalog:
             )
             rows = payload.get("data") if isinstance(payload, dict) else None
             pagination = payload.get("pagination") if isinstance(payload, dict) else None
+            filters = payload.get("filters") if isinstance(payload, dict) else None
             if not isinstance(rows, list) or not isinstance(pagination, dict):
                 raise CatalogError("invalid_cards_schema")
+            if not isinstance(filters, dict) or filters.get("pool") != "current":
+                raise CatalogError("catalog_pool_unverified")
             total = _integer(pagination.get("total"), maximum=_MAX_CARDS)
             if total <= 0 or total > _MAX_CARDS:
                 raise CatalogError("catalog_size_invalid")
@@ -734,6 +794,9 @@ class BattlegroundsCardCatalog:
             "hero_powers": hero_powers,
             "patch": _text(payload.get("patch"), 32),
             "season": _text(payload.get("season"), 80),
+            "patch_valid_until": _epoch_or_zero(payload.get("patch_valid_until")),
+            "patch_verified": payload.get("patch_verified") is True,
+            "latest_patch_notes": _text(payload.get("latest_patch_notes"), 32),
             "fetched_at": fetched_at,
             "checked_at": checked_at,
         }
@@ -749,6 +812,9 @@ class BattlegroundsCardCatalog:
         self._hero_power_by_hero_provider_id = prepared["hero_powers"]
         self._patch = str(prepared["patch"])
         self._season = str(prepared["season"])
+        self._patch_valid_until = float(prepared["patch_valid_until"])
+        self._patch_verified = bool(prepared["patch_verified"])
+        self._latest_patch_notes = str(prepared["latest_patch_notes"])
         self._fetched_at = float(prepared["fetched_at"])
         self._checked_at = float(prepared["checked_at"])
         self._last_error_code = error_code
@@ -794,9 +860,28 @@ class BattlegroundsCardCatalog:
             season = self._season
             network_enabled = self._network_enabled
             retry_delay_seconds = self._retry_delay_seconds
-        stale = not fetched_at or self._now() - fetched_at > refresh_hours * 3600.0
+            patch_valid_until = self._patch_valid_until
+            patch_verified = self._patch_verified
+            latest_patch_notes = self._latest_patch_notes
+        patch_expired = self._now() >= patch_valid_until
+        binding_matches = True
+        if self._season_snapshot is not None:
+            active = self._season_snapshot()
+            binding_matches = bool(
+                active.get("rules_current") is True
+                and active.get("patch") == patch
+                and f"Season {active.get('season')}" == season
+            )
+        patch_current = patch_verified and not patch_expired and binding_matches
+        stale = not fetched_at or self._now() - fetched_at > refresh_hours * 3600.0 or not patch_current
         if not cards:
             degraded_reason = error_code or ("network_disabled" if not network_enabled else "loading")
+        elif not patch_verified:
+            degraded_reason = "catalog_patch_unverified"
+        elif patch_expired:
+            degraded_reason = "catalog_patch_verification_expired"
+        elif not binding_matches:
+            degraded_reason = "catalog_patch_unverified"
         elif stale:
             degraded_reason = error_code or "refresh_overdue"
         else:
@@ -805,8 +890,11 @@ class BattlegroundsCardCatalog:
             "available": bool(cards),
             "dataset": {
                 "provider": _PROVIDER,
-                "patch": patch,
-                "season": season,
+                "patch": patch if patch_current else "unknown",
+                "season": season if patch_current else "unknown",
+                "patch_verified": patch_current,
+                "patch_valid_until": patch_valid_until or None,
+                "latest_patch_notes": latest_patch_notes,
                 "fetched_at": fetched_at or None,
                 "checked_at": checked_at or None,
                 "stale": stale,

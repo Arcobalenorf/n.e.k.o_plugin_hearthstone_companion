@@ -400,14 +400,14 @@ def test_python_runtime_identity_is_bounded_and_path_free() -> None:
 
 def test_runtime_versions_read_official_host_declarations(tmp_path: Path) -> None:
     application = tmp_path / "config" / "application.py"
-    sdk_version = tmp_path / "plugin" / "_types" / "version.py"
+    sdk_version = tmp_path / "plugin" / "sdk" / "shared" / "constants.py"
     application.parent.mkdir(parents=True)
     sdk_version.parent.mkdir(parents=True)
-    application.write_text('APP_VERSION = "0.9.0"\n', encoding="utf-8")
+    application.write_text('APP_VERSION = "0.9.1"\n', encoding="utf-8")
     sdk_version.write_text('SDK_VERSION = "0.1.0"\n', encoding="utf-8")
 
     assert _runtime_versions(tmp_path) == {
-        "app_version": "0.9.0",
+        "app_version": "0.9.1",
         "sdk_version": "0.1.0",
     }
 
@@ -1169,3 +1169,76 @@ def test_standalone_matrix_is_nonzero_for_late_passive_invalidation(
     assert passive["no_later_invalidation"] is False
     assert passive["reason_codes"] == ["passive_context_invalidated"]
     assert not runtime_container.exists()
+
+
+def test_generated_runtime_input_manifest_roundtrips_exact_source_and_assets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from prepare_runtime_assets import _manifest_for_assets
+
+    source = tmp_path / "source"
+    revision, frontend_tree = _commit_runtime_fixture(source)
+    assets = tmp_path / "built-assets"
+    assets.mkdir()
+    for name in matrix._CHAT_ASSET_NAMES:
+        (assets / name).write_bytes(f"built fixture {name}".encode())
+    manifest = _manifest_for_assets(
+        source, tmp_path / "fingerprinted-runtime", revision, assets, node_major=24,
+    )
+    path = tmp_path / "runtime-assets.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(matrix, "_RUNTIME_ASSET_MANIFEST_PATH", path)
+    prepared = matrix._prepare_runtime(source, tmp_path / "roundtrip", assets, revision=revision)
+    assert manifest["source"]["git_tree"] == frontend_tree
+    assert prepared["chat_assets"]["runtime"] == manifest["runtime"]
+    assert matrix._runtime_tree_fingerprint(tmp_path / "roundtrip")["sha256"] == (
+        manifest["runtime"]["final_sha256"]
+    )
+    (assets / matrix._CHAT_ASSET_NAMES[0]).write_bytes(b"unverified rebuild")
+    with pytest.raises(ValueError, match="^runtime_assets_invalid$"):
+        matrix._prepare_runtime(source, tmp_path / "tampered", assets, revision=revision)
+
+
+def test_runtime_input_builder_rejects_dirty_source_before_writing_manifest(tmp_path: Path) -> None:
+    from prepare_runtime_assets import prepare
+
+    source = tmp_path / "source"
+    revision, _tree = _commit_runtime_fixture(source)
+    (source / "private-untracked.txt").write_text("not official input", encoding="utf-8")
+    output = tmp_path / "manifest.json"
+    output.write_text("previous contract", encoding="utf-8")
+    work = tmp_path / "build"
+    with pytest.raises(ValueError, match="^clean_pinned_neko_source_required$"):
+        prepare(source, work, output, revision=revision)
+    assert output.read_text(encoding="utf-8") == "previous contract"
+    assert not work.exists()
+
+
+def test_frontend_export_uses_pinned_tree_and_accepts_archive_parent_directories(tmp_path: Path) -> None:
+    from prepare_runtime_assets import _export_frontend
+
+    source = tmp_path / "source"
+    revision, _tree = _commit_runtime_fixture(source)
+    lock = source / matrix._CHAT_ASSET_SOURCE_PATH / "package-lock.json"
+    lock.write_text("dirty worktree frontend", encoding="utf-8")
+    destination = tmp_path / "build"
+    destination.mkdir()
+    _export_frontend(source, destination, revision)
+    assert (destination / matrix._CHAT_ASSET_SOURCE_PATH / lock.name).read_text(encoding="utf-8") == "{}\n"
+    assert not (destination / "app").exists()
+
+
+def test_runtime_input_builder_requires_the_recorded_node_major(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import prepare_runtime_assets as prepare_assets
+
+    source = tmp_path / "source"
+    source.mkdir()
+    revision = "1" * 40
+    monkeypatch.setattr(matrix, "_neko_source_identity", lambda _root: {"revision": revision, "clean": True})
+    monkeypatch.setattr(prepare_assets.shutil, "which", lambda name: name)
+    monkeypatch.setattr(prepare_assets.subprocess, "run", lambda *_args, **_kwargs: SimpleNamespace(stdout="v22.12.0"))
+    with pytest.raises(ValueError, match="^runtime_asset_preparation_requires_node_24$"):
+        prepare_assets.prepare(source, tmp_path / "build", tmp_path / "manifest.json", revision=revision)
+    assert not (tmp_path / "build").exists()

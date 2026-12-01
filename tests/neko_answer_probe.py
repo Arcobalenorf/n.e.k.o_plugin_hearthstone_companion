@@ -1751,6 +1751,13 @@ class OfficialPluginService:
                 else:
                     detail = str(raw_detail or "")
                     readiness_details = ()
+                if isinstance(raw_detail, Mapping) and raw_detail.get("reason") == "checkpoint_internal_error":
+                    error_code = raw_detail.get("error_code")
+                    stage = raw_detail.get("stage")
+                    if error_code in {"permission_error", "timeout_error", "os_error", "attribute_error", "key_error", "type_error", "value_error", "runtime_error", "internal_error", "plugin_execution_error", "plugin_timeout_error", "plugin_communication_error", "plugin_serialization_error", "plugin_result_too_large", "plugin_rpc_deadline_exceeded", "plugin_rpc_transport_timeout", "plugin_rpc_internal_error", "plugin_output_schema_error", "plugin_not_running_error", "plugin_entry_not_found_error"}:
+                        readiness_details += ("internal_" + error_code,)
+                    if stage in {"route_diagnostics", "replace_log", "wait_snapshot", "refresh_context", "verify_snapshot", "tool_fact_expectation", "lifecycle_submission", "lifecycle_diagnostics"}:
+                        readiness_details += ("stage_" + stage,)
                 allowed = {
                     "checkpoint_tools_unavailable",
                     "checkpoint_turn_unavailable",
@@ -1779,7 +1786,11 @@ class OfficialPluginService:
                     "checkpoint_state_mismatch",
                 }
                 raise ProbeFailure(
-                    detail if status == 504 and detail in allowed else "checkpoint_activation_failed",
+                    detail if status == 504 and detail in allowed else (
+                        f"checkpoint_activation_http_{status}"
+                        if type(status) is int and 400 <= status <= 599
+                        else "checkpoint_activation_failed"
+                    ),
                     details=readiness_details,
                 )
             return ActivationResult(

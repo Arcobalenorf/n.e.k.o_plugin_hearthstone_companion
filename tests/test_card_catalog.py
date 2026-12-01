@@ -25,6 +25,20 @@ from hearthstone_companion_under_test.models import (
 )
 
 
+@pytest.fixture(autouse=True)
+def verified_active_patch(monkeypatch):
+    # The catalog clock uses small epochs in lifecycle tests. Keep the verified
+    # game release window independent from those transport timestamps.
+    monkeypatch.setattr(
+        catalog_module,
+        "load_current_battlegrounds_season",
+        lambda **_kwargs: {
+            "patch": "37.0.3", "season": 14, "rules_current": True,
+            "valid_until": "2026-12-01",
+        },
+    )
+
+
 def _logger() -> SimpleNamespace:
     return SimpleNamespace(warning=lambda *args, **kwargs: None)
 
@@ -70,7 +84,10 @@ def _raw_card(
 
 def _payload(cards: list[dict[str, Any]], *, fetched_at: float = 1000.0) -> dict[str, Any]:
     return {
-        "schema_version": 2,
+        "schema_version": 3,
+        "patch_verified": True,
+        "patch_valid_until": 9999999999.0,
+        "latest_patch_notes": "36.2.2",
         "provider": "hsbg.cards",
         "patch": "36.2.2",
         "season": "Season 14",
@@ -419,15 +436,17 @@ def test_refresh_pages_current_catalog_and_writes_atomic_cache(tmp_path: Path) -
     def fake_request(path: str, query: dict[str, Any], **_: Any) -> dict[str, Any]:
         calls.append((path, query))
         if path == "/patches":
-            return {"data": [{"currentPatch": "36.2.2", "season": "Season 14"}]}
+            return {"data": [{"version": "37.0.3", "season": "Season 14"}]}
         if query["offset"] == 0:
             return {
                 "data": [_raw_card(1, "BG_A", "A")],
+                "filters": {"pool": "current"},
                 "pagination": {"total": 2, "nextOffset": 1},
             }
         return {
             "data": [_raw_card(2, "BG_B", "B", card_type="spell", tribes=[])],
-            "pagination": {"total": 2, "nextOffset": None},
+            "filters": {"pool": "current"},
+                "pagination": {"total": 2, "nextOffset": None},
         }
 
     catalog._request_json = fake_request  # type: ignore[method-assign]
@@ -441,6 +460,129 @@ def test_refresh_pages_current_catalog_and_writes_atomic_cache(tmp_path: Path) -
         "spell": 1,
     }
     assert (tmp_path / "catalog.json.gz").is_file()
+
+
+def test_future_patch_article_keeps_current_pool_reference_unverified(tmp_path: Path) -> None:
+    catalog = BattlegroundsCardCatalog(tmp_path / "cache.gz", _logger(), now=lambda: 2000.0)
+
+    def request(path: str, _query: dict[str, Any], **_kwargs: Any) -> dict[str, Any]:
+        if path == "/patches":
+            return {"data": [
+                {"version": "37.2", "season": "Season 15", "publishedAt": "2026-11-23T18:00:00Z"},
+                {"version": "37.0.3", "season": "Season 14", "publishedAt": "2026-11-17T17:00:00Z"},
+            ]}
+        return {
+            "data": [_raw_card(1, "BG_A", "A")],
+            "pagination": {"total": 1, "nextOffset": None},
+            "filters": {"pool": "current"},
+        }
+
+    catalog._request_json = request  # type: ignore[method-assign]
+    assert catalog.refresh_once() is True
+    status = catalog.status()
+    assert status["available"] is True
+    assert status["dataset"]["latest_patch_notes"] == "37.2"
+    assert status["dataset"]["patch"] == "unknown"
+    assert status["dataset"]["season"] == "unknown"
+    assert status["dataset"]["patch_verified"] is False
+    assert status["dataset"]["stale"] is True
+    assert status["degraded_reason"] == "catalog_patch_unverified"
+    # Reading labels remains possible; stale rules cannot pass the caller's
+    # catalog-current evidence gate for live advice.
+    snapshot = BattlegroundsSnapshot(shop=(BattlegroundsCardSnapshot(card_id="BG_A"),))
+    assert catalog.facts_for(snapshot)["observed_card_facts"]["BG_A"]["name"] == "A"
+
+
+def test_patch_verification_expires_even_before_refresh_interval(tmp_path: Path) -> None:
+    now = [1000.0]
+    payload = _payload([_raw_card(1, "BG_A", "A")], fetched_at=1000.0)
+    payload["patch_valid_until"] = 1001.0
+    _write_cache(tmp_path / "cache.gz", payload)
+    catalog = BattlegroundsCardCatalog(tmp_path / "cache.gz", _logger(), now=lambda: now[0])
+    assert catalog.status()["dataset"]["stale"] is False
+    now[0] = 1001.0
+    status = catalog.status()
+    assert status["dataset"]["stale"] is True
+    assert status["dataset"]["patch"] == "unknown"
+    assert status["degraded_reason"] == "catalog_patch_verification_expired"
+
+
+@pytest.mark.parametrize("filters", [None, {}, {"pool": "upcoming"}, {"pool": "all"}])
+def test_current_pool_response_must_confirm_requested_pool(tmp_path: Path, filters) -> None:
+    catalog = BattlegroundsCardCatalog(tmp_path / "cache.gz", _logger())
+    catalog._request_json = lambda *_args, **_kwargs: {  # type: ignore[method-assign]
+        "data": [_raw_card(1, "BG_A", "A")],
+        "pagination": {"total": 1, "nextOffset": None},
+        "filters": filters,
+    }
+    with pytest.raises(CatalogError, match="catalog_pool_unverified"):
+        catalog._fetch_current_cards()
+
+
+@pytest.mark.parametrize("rows", [
+    [{"currentPatch": "37.0.3", "season": "Season 14"}],
+    [],
+    [None],
+])
+def test_patch_schema_drift_is_rejected_without_using_an_assumed_version(tmp_path: Path, rows) -> None:
+    catalog = BattlegroundsCardCatalog(tmp_path / "cache.gz", _logger())
+    catalog._request_json = lambda *_args, **_kwargs: {"data": rows}  # type: ignore[method-assign]
+    with pytest.raises(CatalogError, match="invalid_patch_schema"):
+        catalog._fetch_patch()
+
+
+def test_current_patch_requires_valid_official_release_window(tmp_path: Path, monkeypatch) -> None:
+    catalog = BattlegroundsCardCatalog(tmp_path / "cache.gz", _logger())
+    catalog._request_json = lambda *_args, **_kwargs: {  # type: ignore[method-assign]
+        "data": [{"version": "37.0.3", "season": "Season 14"}],
+    }
+    monkeypatch.setattr(catalog_module, "load_current_battlegrounds_season", lambda **_kwargs: {
+        "patch": "37.0.3", "season": 14, "rules_current": False, "valid_until": "2026-12-01",
+    })
+    patch, season, _valid_until, verified, latest_notes = catalog._fetch_patch()
+    assert (patch, season, verified, latest_notes) == ("unknown", "unknown", False, "37.0.3")
+
+
+def test_catalog_uses_shared_updated_season_instead_of_bundled_metadata(tmp_path: Path, monkeypatch) -> None:
+    active = {
+        "key": "S15-37.2", "patch": "37.2", "season": 15,
+        "rules_current": True, "valid_until": "2026-12-08",
+    }
+    catalog = BattlegroundsCardCatalog(
+        tmp_path / "cache.gz", _logger(), now=lambda: 2000.0,
+        season_snapshot=lambda: active,
+    )
+    monkeypatch.setattr(catalog_module, "load_current_battlegrounds_season", lambda **_kwargs: pytest.fail(
+        "a shared updater must not fall back to stale bundled season metadata",
+    ))
+    catalog._request_json = lambda *_args, **_kwargs: {  # type: ignore[method-assign]
+        "data": [{"version": "37.2", "season": "Season 15"}],
+    }
+    patch, season, _deadline, verified, _latest = catalog._fetch_patch()
+    assert (patch, season, verified) == ("37.2", "Season 15", True)
+
+
+def test_shared_season_change_revokes_old_catalog_binding_and_requests_refresh(tmp_path: Path) -> None:
+    active = {
+        "key": "S14-36.2", "patch": "37.0.3", "season": 14,
+        "verified_at": "2026-11-25", "valid_until": "2026-12-08", "rules_current": True,
+    }
+    catalog = BattlegroundsCardCatalog(
+        tmp_path / "cache.gz", _logger(), now=lambda: 1000.0,
+        season_snapshot=lambda: active,
+    )
+    payload = _payload([_raw_card(1, "BG_A", "A")], fetched_at=1000.0)
+    payload.update(patch="37.0.3", season="Season 14")
+    catalog._install(payload)
+    assert catalog.status()["dataset"]["patch_verified"] is True
+    assert catalog._seconds_until_refresh() > 0
+    active.update(key="S15-37.2", patch="37.2", season=15)
+    state = catalog.status()
+    assert state["dataset"]["patch_verified"] is False
+    assert state["dataset"]["patch"] == "unknown"
+    assert state["dataset"]["stale"] is True
+    assert catalog._seconds_until_refresh() == 0
+    assert catalog._thread is None
 
 
 def test_replace_failure_degrades_without_leaking_staged_cache(
@@ -692,7 +834,8 @@ def test_incomplete_catalog_pagination_is_rejected(tmp_path: Path) -> None:
     catalog = BattlegroundsCardCatalog(tmp_path / "cache.gz", _logger())
     catalog._request_json = lambda *_args, **_kwargs: {  # type: ignore[method-assign]
         "data": [_raw_card(1, "BG_A", "A")],
-        "pagination": {"total": 2, "nextOffset": None},
+        "filters": {"pool": "current"},
+                "pagination": {"total": 2, "nextOffset": None},
     }
 
     with pytest.raises(CatalogError, match="invalid_pagination"):
@@ -709,7 +852,8 @@ def test_disabling_network_stops_before_the_next_catalog_page(tmp_path: Path) ->
         catalog.configure(network_enabled=False, refresh_hours=24.0)
         return {
             "data": [_raw_card(1, "BG_A", "A")],
-            "pagination": {"total": 2, "nextOffset": 1},
+            "filters": {"pool": "current"},
+                "pagination": {"total": 2, "nextOffset": 1},
         }
 
     catalog._request_json = fake_request  # type: ignore[method-assign]
@@ -733,7 +877,8 @@ def test_schema_drift_or_duplicate_catalog_rows_are_rejected(
     catalog = BattlegroundsCardCatalog(tmp_path / "cache.gz", _logger())
     catalog._request_json = lambda *_args, **_kwargs: {  # type: ignore[method-assign]
         "data": rows,
-        "pagination": {"total": 2, "nextOffset": None},
+        "filters": {"pool": "current"},
+                "pagination": {"total": 2, "nextOffset": None},
     }
 
     with pytest.raises(CatalogError, match="invalid_card_record|duplicate_card_record"):
@@ -754,10 +899,11 @@ def test_background_shutdown_does_not_wait_for_blocked_fetch_or_commit_afterward
             entered.set()
             release.wait(6.0)
             finished.set()
-            return {"data": [{"currentPatch": "36.2.2", "season": "Season 14"}]}
+            return {"data": [{"version": "37.0.3", "season": "Season 14"}]}
         return {
             "data": [_raw_card(1, "BG_LATE", "Late")],
-            "pagination": {"total": 1, "nextOffset": None},
+            "filters": {"pool": "current"},
+                "pagination": {"total": 1, "nextOffset": None},
         }
 
     catalog._request_json = request  # type: ignore[method-assign]
@@ -932,10 +1078,11 @@ def test_disabling_network_discards_inflight_background_fetch(tmp_path: Path) ->
             entered.set()
             release.wait(6.0)
             finished.set()
-            return {"data": [{"currentPatch": "36.2.2", "season": "Season 14"}]}
+            return {"data": [{"version": "37.0.3", "season": "Season 14"}]}
         return {
             "data": [_raw_card(1, "BG_DISABLED", "Disabled")],
-            "pagination": {"total": 1, "nextOffset": None},
+            "filters": {"pool": "current"},
+                "pagination": {"total": 1, "nextOffset": None},
         }
 
     catalog._request_json = request  # type: ignore[method-assign]

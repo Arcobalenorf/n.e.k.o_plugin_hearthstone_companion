@@ -4,7 +4,7 @@ name = "炉石猫娘陪玩"
 description = "只读理解炉石与酒馆战棋局势，以结构化事实和情绪信号驱动当前 N.E.K.O 角色自然陪伴，并支持可追问的酒馆建议。"
 short_description = "Data-aware Hearthstone and Battlegrounds companionship through the active NEKO character."
 keywords = ["炉石", "炉石传说", "酒馆战棋", "hearthstone", "battlegrounds", "陪玩", "猫娘", "对局"]
-version = "0.4.2"
+version = "0.5.0"
 type = "plugin"
 entry = "plugin.plugins.hearthstone_companion:HearthstoneCompanionPlugin"
 passive = false
@@ -44,6 +44,29 @@ enabled = true
 auto_start = true
 startup_failure = "warn"
 timeout = 15
+
+[permissions.require."system.fs:read"]
+reason = "读取炉石公开 Power.log、安装位置和插件自己的规则缓存。"
+
+[permissions.require."system.fs:write"]
+reason = "保存插件缓存和诊断导出，并在用户操作时配置炉石日志。"
+
+[permissions.require."system.env:read"]
+reason = "定位游戏安装目录并读取 N.E.K.O 本机服务端口配置。"
+
+[permissions.require."plugin_sdk.main_agent.messages:push"]
+reason = "将过滤后的公开局势交给当前角色，并触发陪伴回应。"
+
+[permissions.ask."system.network:connect"]
+reason = "获取 hsbg.cards 公开卡牌规则，并检查本机 N.E.K.O 工具注册状态。"
+hosts = ["hsbg.cards", "127.0.0.1"]
+background = true
+background_reason = "游戏进行时在后台刷新卡牌规则和检查工具注册。"
+
+[permissions.ask."system.process:spawn"]
+reason = "在用户显式开启时启动独立诊断浮层。"
+background = true
+background_reason = "诊断浮层在游戏期间独立运行。"
 
 [hearthstone_companion]
 monitor_on_start = true

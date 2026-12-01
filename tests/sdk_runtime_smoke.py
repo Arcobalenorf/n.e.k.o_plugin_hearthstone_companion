@@ -172,11 +172,16 @@ def _install_stable_sdk(
     if not (plugin_path / "sdk" / "plugin" / "base.py").is_file():
         raise RuntimeError(f"N.E.K.O Plugin SDK not found under {sdk_root}")
 
+    # Current SDK also imports shared, host-independent validation from utils.
+    # Import those actual modules instead of replacing them with test stubs.
+    sys.path.insert(0, str(sdk_root))
+
     plugin_package = types.ModuleType("plugin")
     plugin_package.__path__ = [str(plugin_path)]
     sys.modules["plugin"] = plugin_package
 
     logging_module = types.ModuleType("plugin.logging_config")
+    logging_module.logger = _Logger()
     logging_module.LogLevel = _LogLevel
     logging_module.configure_default_logger = lambda *_args, **_kwargs: None
     logging_module.format_log_text = lambda value, *_args, **_kwargs: str(value)
@@ -215,7 +220,9 @@ def _load_plugin(plugin_root: Path) -> types.ModuleType:
     return module
 
 
-async def _exercise_lifecycle(plugin: Any, unwrap_or: Any, host_ctx: _HostContext) -> None:
+async def _exercise_lifecycle(
+    plugin: Any, unwrap_or: Any, host_ctx: _HostContext, *, verify_rpc_codec: bool = False
+) -> None:
     shutdown: dict[str, Any] = {}
     try:
         tools = {item["name"] for item in plugin.list_llm_tools()}
@@ -278,6 +285,22 @@ async def _exercise_lifecycle(plugin: Any, unwrap_or: Any, host_ctx: _HostContex
             raise RuntimeError("stable SDK smoke unexpectedly started the log monitor")
         if startup.get("card_catalog_started") is not False:
             raise RuntimeError("stable SDK smoke unexpectedly started the network catalog")
+        if verify_rpc_codec:
+            from plugin.core.zmq_transport import pack_rpc_payload, unpack_rpc_payload
+
+            status = unwrap_or(await plugin.get_status(), None)
+            if not isinstance(status, dict):
+                raise RuntimeError("current SDK get_status did not return a mapping")
+            # Exercise the host's actual child reply codec, including all diagnostics.
+            # JSON encoding alone misses tuple rejection by the current RPC codec.
+            reply = {
+                "req_id": "sdk-smoke-status",
+                "success": True,
+                "data": status,
+                "error": None,
+            }
+            if unpack_rpc_payload(pack_rpc_payload(reply)) != reply:
+                raise RuntimeError("current SDK get_status RPC round-trip changed its payload")
         for result in (
             await plugin.query_hearthstone_live_state(
                 _ctx={
@@ -370,7 +393,11 @@ def main() -> int:
             )
             if plugin._catalog.cache_file != expected_catalog:
                 raise RuntimeError("catalog path does not use stable data_path")
-            asyncio.run(_exercise_lifecycle(plugin, unwrap_or, host_ctx))
+            asyncio.run(
+                _exercise_lifecycle(
+                    plugin, unwrap_or, host_ctx, verify_rpc_codec=args.allow_main_sdk
+                )
+            )
         finally:
             if previous_storage_root is None:
                 os.environ.pop("NEKO_STORAGE_SELECTED_ROOT", None)

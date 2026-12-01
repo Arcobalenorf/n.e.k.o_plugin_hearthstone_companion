@@ -1,5 +1,44 @@
 # 插件市场发布说明
 
+## 当前官方发布流程（2026-11-26 核对）
+
+`.github/workflows/release.yml` 和 `verify.yml` 直接采用当前官方 CLI 的托管模板。官方 CLI 会逐字核对 `release.yml`；在里面添加自定义 job、`needs` 或把 `@main` 改成固定提交，都会让 `neko-plugin publish` 判断标准配置不是当前版本。因此这两个文件保持官方生成内容，使用官方 `plugin-market-release.yml@main` / `plugin-market-verify.yml@main`。
+
+正式构建仍由官方工作流执行。发布调用方提供 `contents: write`、`id-token: write`、`attestations: write`，让官方隔离签名 job 为安装包和 `market-evidence.json` 生成 GitHub 构建证明。仅有未签名的 JSON 证据文件不能代替这一步。
+
+插件自身的附加检查保留在独立工作流：
+
+- `quality.yml`：Python 测试、Ruff、编译、补丁空白和 Hosted UI 编译。
+- `stable-sdk.yml`：文件名保留，但内容已改为当前 SDK 的构造、配置和生命周期 smoke，不再以 v0.8.3 作为当前兼容性依据。
+- `release-quality.yml`：tag 与版本/Release notes 一致性、tag 对应 main、source-bound 真实宿主链路证据，以及以上质量和 SDK 检查。
+
+`release-quality.yml` 与官方 Release 工作流并行运行，**它不会强制阻断官方工作流创建 GitHub Release**。发布人必须在通知 Market 前确认这些检查通过；不能把工作流存在或旧版证据当成本次检查通过。没有配置或修改任何远端分支保护规则。需要正式发布时，先在待发布源码上完成本地检查和新的真实链路证据，提交并推送，然后按官方 CLI 教程发布。发布配置或源码变更应使用新版本号，不移动旧 tag。
+
+当前本地核对的官方 main 为 `63ffafd5d78a4bfa12aa6c635bebe97607341c80`；SDK 与 Hosted UI 检查固定到这个提交，使这次兼容性结论可以重现。标准发布调用方按 CLI 合同跟随 `main`，后续官方更新仍需重新验证。
+
+原先在自定义 release job 之后执行的 Release notes 编辑步骤未放入官方托管模板；版本说明源文件继续由 Release Quality 检查，发布时应核对最终 GitHub Release 内容。
+
+### 准备当前宿主的隔离测试资产
+
+使用 **Node.js 24** 和干净、HEAD 为上述固定 SHA 的 N.E.K.O checkout。在插件仓库运行：
+
+```powershell
+python tests/prepare_runtime_assets.py --neko-root <官方源码目录> --work-dir <工作区中尚不存在的构建目录>
+```
+
+工具从指定 Git 提交导出源码，在独立目录执行 `npm ci` 与 `npm run build`，为真实生成的 JS/CSS 和干净 runtime 导出计算身份，并用隔离矩阵原有准备逻辑做 roundtrip 核验后原子更新 `tests/neko_runtime_assets.json`。后续运行真实隔离矩阵时，`--runtime-assets-dir` 使用工具输出的 `assets` 目录。
+
+manifest 记录实际 Node 主版本 24；重新准备资产必须匹配这个主版本。Hosted UI CI 的 Node 22 仅用于另一个 `plugin-manager` 项目，不重建这些 chat 资产；没有假定 Node 22 和 Node 24 生成字节一致。依赖安装或构建失败、官方源码不干净、源码 revision 不匹配或 roundtrip 不一致时，不写入新 manifest。
+
+**资产 manifest 只是隔离测试输入身份，不是实机链路证据。** 新版发布仍需运行当前宿主上的真实日志矩阵并生成该源码版本自己的 evidence；旧 `.github/e2e-evidence/` 记录保持原样，不能用于新宿主/新插件版本的验收。
+
+
+参考：
+
+- [官方 CLI 发布与标准配置升级说明](https://project-neko.online/zh-CN/plugins/cli)
+- [本次核对的官方 CLI 模板](https://github.com/Project-N-E-K-O/N.E.K.O/blob/63ffafd5d78a4bfa12aa6c635bebe97607341c80/plugin/neko_plugin_cli/templates/generator.py)
+- [本次核对的官方签名发布流程](https://github.com/Project-N-E-K-O/N.E.K.O/blob/63ffafd5d78a4bfa12aa6c635bebe97607341c80/.github/workflows/plugin-market-release.yml)
+
 ## 展示信息
 
 名称：炉石猫娘陪玩
@@ -206,8 +245,8 @@
 ## 当前发布前门禁
 
 - Python 全量测试、Ruff、compileall 和补丁空白检查必须通过；
-- Hosted UI 必须通过固定版本官方 SDK 编译，稳定版 N.E.K.O v0.8.3 生命周期 smoke 必须通过；
-- 官方 `check --release --market-release`、`build`、`inspect`、`verify` 必须通过，并检查包内容；
+- Hosted UI 必须通过本次核对的固定提交编译，当前 N.E.K.O SDK 生命周期 smoke 必须通过；
+- 官方 `check --release --market-release`（含包结构与 payload hash 校验）及 `build` 必须通过，并检查包内容；当前 CLI 无独立 `inspect` / `verify` 子命令；
 - `plugin.toml`、`pyproject.toml`、`uv.lock`、User-Agent 和包内 manifest 版本必须与当次目标发行版本完全一致；tag 必须使用同版本的 `v<version>` 并指向当前 `main`，正式资产名由官方工作流固定为 `hearthstone_companion.neko-plugin`；
 - 在 Windows 执行干净安装、启动/停止、离线保存设置、自动发现日志、局势问答和显式浮层生命周期 smoke；
 - 使用脱敏真实日志回放验证英雄选择、商店、我方战团、下一对手和上次观察阵容的实时公开链路；

@@ -117,7 +117,7 @@ EXPECTED_LIFECYCLE_EDGES = {
     "constructed_started_v1": "started",
     "constructed_ended_v1": "ended",
 }
-EXPECTED_NEKO_REVISION = "50e23ac5403fcddc96e0dfb9fc78075f32a2428e"
+EXPECTED_NEKO_REVISION = "63ffafd5d78a4bfa12aa6c635bebe97607341c80"
 
 
 class EvidenceError(ValueError):

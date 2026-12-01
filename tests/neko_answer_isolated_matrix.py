@@ -218,7 +218,7 @@ def _runtime_versions(root: Path) -> dict[str, str]:
     resolved_root = root.resolve(strict=True)
     declarations = {
         "app_version": ("config/application.py", "APP_VERSION"),
-        "sdk_version": ("plugin/_types/version.py", "SDK_VERSION"),
+        "sdk_version": ("plugin/sdk/shared/constants.py", "SDK_VERSION"),
     }
     versions: dict[str, str] = {}
     for key, (relative, variable) in declarations.items():
@@ -296,12 +296,27 @@ def sha256(path_value):
     return digest.hexdigest()
 
 packages = {}
+metadata_records = {}
 for distribution in distributions():
     name = str(distribution.metadata.get("Name") or "").strip().lower()
     normalized = name.replace("_", "-").replace(".", "-")
     if normalized:
         packages[normalized] = str(distribution.version)
-metadata_records = {}
+        # uv --with and other path-injected environments can expose packages
+        # outside sysconfig's purelib/platlib. Hash their actual RECORD and
+        # METADATA bytes too; never accept a name/version-only identity.
+        for relative in distribution.files or ():
+            label = relative.as_posix()
+            if not (
+                label.endswith(".dist-info/RECORD")
+                or label.endswith(".dist-info/METADATA")
+                or label.endswith(".egg-info/PKG-INFO")
+            ):
+                continue
+            candidate = distribution.locate_file(relative)
+            if candidate.is_file():
+                content_sha256 = hashlib.sha256(candidate.read_bytes()).hexdigest()
+                metadata_records[f"distribution/{normalized}/{label}/{content_sha256}"] = content_sha256
 metadata_roots = {
     Path(value).resolve()
     for key in ("purelib", "platlib")

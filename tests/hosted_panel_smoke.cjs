@@ -22,6 +22,8 @@ const errors = ts.getPreEmitDiagnostics(program).filter(d => d.category === ts.D
 assert.equal(errors.length, 0, errors.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')).join('\n'));
 const compiled = ts.transpileModule(fs.readFileSync(source, 'utf8'), { compilerOptions: options }).outputText;
 const kit = path.join(host, 'frontend/plugin-manager/src/components/plugin/hosted/ui-kit');
+const displayClientFactory = require(path.join(host, 'static/plugin-ui-sdk/display.js'));
+const runtimeSource = `const createPluginDisplayClient = ${displayClientFactory.toString()};\n${fs.readFileSync(path.join(kit, 'runtime.js'), 'utf8')}`;
 
 (async () => {
   const browser = await chromium.launch({
@@ -36,7 +38,7 @@ const kit = path.join(host, 'frontend/plugin-manager/src/components/plugin/hoste
         page.on('pageerror', error => pageErrors.push(error.message));
         await page.setContent('<html><head></head><body><div id="root"></div></body></html>');
         await page.addStyleTag({ content: fs.readFileSync(path.join(kit, 'styles.css'), 'utf8') });
-        await page.addScriptTag({ content: fs.readFileSync(path.join(kit, 'runtime.js'), 'utf8') });
+        await page.addScriptTag({ content: runtimeSource });
         await page.addScriptTag({ content: `(function(){const exports={};const require=()=>window.NekoUiKit;${compiled};window.TestPanel=exports.default;})()` });
         const messages = JSON.parse(fs.readFileSync(path.join(root, 'i18n', `${locale}.json`), 'utf8'));
         await page.evaluate(({ messages, locale }) => {
@@ -88,6 +90,35 @@ const kit = path.join(host, 'frontend/plugin-manager/src/components/plugin/hoste
           assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
         }
         await page.evaluate(() => {
+          window.panelProps.state.game = { mode: 'battlegrounds', phase: 'recruit', round: 4 };
+          window.panelProps.state.battlegrounds_season = {
+            key: 'S14-36.2', status: 'stale', rules_current: false, stats_available: false,
+            mechanics: [{ id: 'expired', title: 'Expired mechanic', summary: 'Must be hidden' }],
+          };
+          window.panelProps.state.card_catalog = {
+            available: true, degraded_reason: 'catalog_patch_unverified',
+            dataset: { patch: 'unknown', patch_verified: false, stale: true },
+          };
+          window.NekoUiKit.render(window.NekoUiKit.h(window.TestPanel, window.panelProps), document.getElementById('root'));
+        });
+        const matchDetails = page.getByRole('button', { name: messages['sections.matchDetails.title'], exact: true });
+        await matchDetails.click();
+        await page.getByText(messages['battlegroundsStats.paused'], { exact: true }).waitFor();
+        await page.getByText(messages['battlegroundsSeason.rulesPaused'], { exact: true }).waitFor();
+        assert.equal(await page.getByText('Expired mechanic', { exact: true }).count(), 0);
+        assert.equal(await page.getByText(messages['battlegroundsStats.top4Rate'], { exact: true }).count(), 0);
+        await page.getByText(messages['catalog.patchUnverified'], { exact: true }).waitFor();
+        await page.evaluate(() => {
+          Object.assign(window.panelProps.state.battlegrounds_season, { status: 'bundled_static', rules_current: true, stats_available: true });
+          window.NekoUiKit.render(window.NekoUiKit.h(window.TestPanel, window.panelProps), document.getElementById('root'));
+        });
+        assert.equal(await page.getByText(messages['battlegroundsStats.paused'], { exact: true }).count(), 0);
+        await page.getByText('Expired mechanic', { exact: true }).waitFor();
+        await page.getByText(messages['battlegroundsStats.top4Rate'], { exact: true }).waitFor();
+        await matchDetails.click();
+        await page.evaluate(() => {
+          delete window.panelProps.state.battlegrounds_season;
+          delete window.panelProps.state.card_catalog;
           window.panelProps.state.game = { mode: 'constructed', phase: 'playing', round: 4 };
           window.panelProps.state.diagnostics = { log: { fresh: true } };
           window.NekoUiKit.render(window.NekoUiKit.h(window.TestPanel, window.panelProps), document.getElementById('root'));
@@ -113,6 +144,6 @@ const kit = path.join(host, 'frontend/plugin-manager/src/components/plugin/hoste
         await page.close();
       }
     }
-    console.log('Hosted panel: typecheck, four collapsed sections, settings, refresh persistence and responsive layout passed.');
+    console.log('Hosted panel: typecheck, settings, responsive layout, expired season and unverified catalog states passed.');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

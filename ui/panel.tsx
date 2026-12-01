@@ -243,8 +243,11 @@ type BattlegroundsSeasonState = {
   patch?: string
   name?: string
   verified_at?: string
+  valid_until?: string
   source_url?: string
   status?: string
+  rules_current?: boolean
+  stats_available?: boolean
   mechanics?: { id?: string; title?: string; summary?: string }[]
 }
 
@@ -385,6 +388,8 @@ export default function HearthstoneCompanionPanel(props: PluginSurfaceProps<Dash
       ? t("battlegrounds.nextOpponent")
       : t("battlegrounds.lastOpponent")
   const season = safeState.battlegrounds_season || {}
+  const seasonRulesUnavailable = season.rules_current === false || Boolean(season.status && season.status !== "bundled_static")
+  const seasonStatsUnavailable = season.stats_available === false
   const seasonStats = safeState.battlegrounds_stats?.seasons?.[String(season.key || "")] || {}
   const statsStorage = safeState.battlegrounds_stats_storage || {}
   const soloStats = seasonStats.solo || {}
@@ -392,6 +397,12 @@ export default function HearthstoneCompanionPanel(props: PluginSurfaceProps<Dash
   const overlay = safeState.overlay || {}
   const catalog = safeState.card_catalog || {}
   const catalogDataset = catalog.dataset || {}
+  const catalogVersionUnavailable = ["catalog_patch_unverified", "catalog_patch_verification_expired", "catalog_pool_unverified"].includes(catalog.degraded_reason || "")
+  const catalogVersionText = catalog.degraded_reason === "catalog_patch_verification_expired"
+    ? t("catalog.patchExpired")
+    : catalog.degraded_reason === "catalog_pool_unverified"
+      ? t("catalog.poolUnverified")
+      : t("catalog.patchUnverified")
   const privacy = safeState.privacy || {}
   const diagnostics = safeState.diagnostics || {}
   const diagnosticSnapshot = diagnostics.snapshot || {}
@@ -545,11 +556,11 @@ export default function HearthstoneCompanionPanel(props: PluginSurfaceProps<Dash
   )
   const seasonMechanics = useMemo(
     () =>
-      (season.mechanics || []).map((mechanic, index) => ({
+      (seasonRulesUnavailable ? [] : season.mechanics || []).map((mechanic, index) => ({
         ...mechanic,
         _key: mechanic.id || String(index),
       })),
-    [season.mechanics],
+    [season.mechanics, seasonRulesUnavailable],
   )
 
   function actionAvailable(actionId: string): boolean {
@@ -930,6 +941,7 @@ export default function HearthstoneCompanionPanel(props: PluginSurfaceProps<Dash
 
         {notice ? <Alert tone="success">{notice}</Alert> : null}
         {staleGame ? <Warning>{t("warnings.staleGame")}</Warning> : null}
+        {game.mode === "battlegrounds" && catalogVersionUnavailable ? <Warning>{catalogVersionText}</Warning> : null}
         {refreshWarning ? <Warning>{refreshWarning}</Warning> : null}
         {failure ? <InlineError title={t("errors.title")} error={failure} /> : null}
         {props.warnings?.length ? <Warning>{t("warnings.hosted", { count: props.warnings.length })}</Warning> : null}
@@ -1248,8 +1260,10 @@ export default function HearthstoneCompanionPanel(props: PluginSurfaceProps<Dash
               <Section>
                 <Heading as="h3">{t("sections.battlegroundsStats.title")}</Heading>
                 <Stack>
-                  <Alert tone="info">
-                    {t("battlegroundsStats.localOnly", { patch: season.patch || t("common.unknown") })}
+                  <Alert tone={seasonStatsUnavailable ? "warning" : "info"}>
+                    {seasonStatsUnavailable
+                      ? t("battlegroundsStats.paused")
+                      : t("battlegroundsStats.localOnly", { patch: season.patch || t("common.unknown") })}
                   </Alert>
                   {statsStorage.degraded ? (
                     <InlineError
@@ -1258,39 +1272,41 @@ export default function HearthstoneCompanionPanel(props: PluginSurfaceProps<Dash
                       details={statsStorage.error_code || t("common.unknown")}
                     />
                   ) : null}
-                  <Heading as="h3">{t("battlegroundsStats.solo")}</Heading>
-                  <Grid cols={4}>
-                    <StatCard label={t("battlegroundsStats.games")} value={soloStats.games ?? 0} />
-                    <StatCard
-                      label={t("battlegroundsStats.top4Rate")}
-                      value={percentage(soloStats.top4_rate, soloStats.games)}
-                    />
-                    <StatCard
-                      label={t("battlegroundsStats.firstRate")}
-                      value={percentage(soloStats.first_rate, soloStats.games)}
-                    />
-                    <StatCard
-                      label={t("battlegroundsStats.averagePlace")}
-                      value={soloStats.average_placement ?? t("common.insufficientData")}
-                    />
-                  </Grid>
-                  <Divider />
-                  <Heading as="h3">{t("battlegroundsStats.duos")}</Heading>
-                  <Grid cols={4}>
-                    <StatCard label={t("battlegroundsStats.games")} value={duosStats.games ?? 0} />
-                    <StatCard
-                      label={t("battlegroundsStats.top2Rate")}
-                      value={percentage(duosStats.top2_rate, duosStats.games)}
-                    />
-                    <StatCard
-                      label={t("battlegroundsStats.firstRate")}
-                      value={percentage(duosStats.first_rate, duosStats.games)}
-                    />
-                    <StatCard
-                      label={t("battlegroundsStats.averagePlace")}
-                      value={duosStats.average_placement ?? t("common.insufficientData")}
-                    />
-                  </Grid>
+                  {!seasonStatsUnavailable ? <>
+                    <Heading as="h3">{t("battlegroundsStats.solo")}</Heading>
+                    <Grid cols={4}>
+                      <StatCard label={t("battlegroundsStats.games")} value={soloStats.games ?? 0} />
+                      <StatCard
+                        label={t("battlegroundsStats.top4Rate")}
+                        value={percentage(soloStats.top4_rate, soloStats.games)}
+                      />
+                      <StatCard
+                        label={t("battlegroundsStats.firstRate")}
+                        value={percentage(soloStats.first_rate, soloStats.games)}
+                      />
+                      <StatCard
+                        label={t("battlegroundsStats.averagePlace")}
+                        value={soloStats.average_placement ?? t("common.insufficientData")}
+                      />
+                    </Grid>
+                    <Divider />
+                    <Heading as="h3">{t("battlegroundsStats.duos")}</Heading>
+                    <Grid cols={4}>
+                      <StatCard label={t("battlegroundsStats.games")} value={duosStats.games ?? 0} />
+                      <StatCard
+                        label={t("battlegroundsStats.top2Rate")}
+                        value={percentage(duosStats.top2_rate, duosStats.games)}
+                      />
+                      <StatCard
+                        label={t("battlegroundsStats.firstRate")}
+                        value={percentage(duosStats.first_rate, duosStats.games)}
+                      />
+                      <StatCard
+                        label={t("battlegroundsStats.averagePlace")}
+                        value={duosStats.average_placement ?? t("common.insufficientData")}
+                      />
+                    </Grid>
+                  </> : null}
                   <Button
                     tone="danger"
                     disabled={Boolean(busyAction) || !actionAvailable("reset_battlegrounds_stats")}
@@ -1322,9 +1338,16 @@ export default function HearthstoneCompanionPanel(props: PluginSurfaceProps<Dash
                         label: t("battlegroundsSeason.verified"),
                         value: season.verified_at || t("common.unknown"),
                       },
+                      {
+                        key: "validUntil",
+                        label: t("battlegroundsSeason.validUntil"),
+                        value: season.valid_until || t("common.unknown"),
+                      },
                     ]}
                   />
-                  <Warning>{t("battlegroundsSeason.staticNotice")}</Warning>
+                  {seasonRulesUnavailable
+                    ? <Warning>{t("battlegroundsSeason.rulesPaused")}</Warning>
+                    : <Text>{t("battlegroundsSeason.staticNotice")}</Text>}
                   <DataTable
                     data={seasonMechanics}
                     rowKey="_key"
@@ -1710,9 +1733,9 @@ export default function HearthstoneCompanionPanel(props: PluginSurfaceProps<Dash
                     { key: "catalogStale", label: t("catalog.stale"), value: yesNo(catalogDataset.stale) },
                   ]}
                 />
-                {catalogDataset.stale ? <Warning>{t("catalog.staleWarning")}</Warning> : null}
+                {catalogDataset.stale && !catalogVersionUnavailable ? <Warning>{t("catalog.staleWarning")}</Warning> : null}
                 {catalog.degraded_reason ? (
-                  <Warning>{t("catalog.degraded", { reason: catalog.degraded_reason })}</Warning>
+                  <Warning>{catalogVersionUnavailable ? catalogVersionText : t("catalog.degraded", { reason: catalog.degraded_reason })}</Warning>
                 ) : null}
                 {runtime.last_error_code ? (
                   <InlineError

@@ -43,6 +43,48 @@ CONTROL_PREFIX = "/_hearthstone_e2e"
 TOKEN_HEADER = "x-hearthstone-e2e-token"
 MAX_CAPTURE_BYTES = 1_048_576
 LIFECYCLE_SUBMISSION_TIMEOUT_SECONDS = 3.0
+ACTIVATION_STAGES = frozenset({
+    "not_started", "route_diagnostics", "replace_log", "wait_snapshot",
+    "refresh_context", "verify_snapshot", "tool_fact_expectation",
+    "lifecycle_submission", "lifecycle_diagnostics", "complete",
+})
+
+
+def _exception_category(exc: Exception) -> str:
+    """Classify failures without serializing exception messages or reprs."""
+    sdk_categories = {
+        "PluginExecutionError": "plugin_execution_error",
+        "PluginOutputSchemaError": "plugin_output_schema_error",
+        "PluginTimeoutError": "plugin_timeout_error",
+        "PluginCommunicationError": "plugin_communication_error",
+        "PluginNotRunningError": "plugin_not_running_error",
+        "PluginEntryNotFoundError": "plugin_entry_not_found_error",
+    }
+    sdk_code = sdk_categories.get(type(exc).__name__)
+    if sdk_code is not None:
+        # RPC codes are stable protocol constants; never publish the remote
+        # message/error string, which can contain paths or plugin data.
+        remote_codes = {
+            "SERIALIZATION_FAILED": "plugin_serialization_error",
+            "RESULT_TOO_LARGE": "plugin_result_too_large",
+            "DEADLINE_EXCEEDED": "plugin_rpc_deadline_exceeded",
+            "TRANSPORT_TIMEOUT": "plugin_rpc_transport_timeout",
+            "INTERNAL_ERROR": "plugin_rpc_internal_error",
+        }
+        cause = exc.__cause__
+        remote_code = remote_codes.get(getattr(cause, "code", None))
+        if remote_code is not None:
+            return remote_code
+        return sdk_code
+    for kind, code in (
+        (PermissionError, "permission_error"), (TimeoutError, "timeout_error"),
+        (OSError, "os_error"), (AttributeError, "attribute_error"),
+        (KeyError, "key_error"), (TypeError, "type_error"),
+        (ValueError, "value_error"), (RuntimeError, "runtime_error"),
+    ):
+        if isinstance(exc, kind):
+            return code
+    return "internal_error"
 
 _ENV_NEKO_ROOT = "HEARTHSTONE_E2E_NEKO_ROOT"
 _ENV_BUILTIN_ROOT = "HEARTHSTONE_E2E_BUILTIN_ROOT"
@@ -323,6 +365,8 @@ class ProbeController:
         self._last_ready_reason = "checkpoint_not_checked"
         self._last_ready_details: tuple[str, ...] = ()
         self._prepared_edge_case = ""
+        self._activation_stage = "not_started"
+        self._last_entry_error = ""
 
     def authorized(self, headers: Mapping[str, Any]) -> bool:
         supplied = str(headers.get(TOKEN_HEADER) or "")
@@ -351,17 +395,37 @@ class ProbeController:
     ) -> Mapping[str, Any]:
         host = self._plugin_host()
         if host is None or not bool(getattr(host, "is_alive", lambda: False)()):
+            self._last_entry_error = "plugin_unavailable"
             return {}
         try:
             result = await host.trigger(entry_id, dict(arguments), timeout=5.0)
-        except (OSError, RuntimeError, TimeoutError, ValueError, TypeError, AttributeError):
+        except (OSError, RuntimeError, TimeoutError, ValueError, TypeError, AttributeError) as exc:
+            self._last_entry_error = _exception_category(exc)
             return {}
+        if not isinstance(result, Mapping):
+            self._last_entry_error = "entry_result_not_mapping"
         return dict(result) if isinstance(result, Mapping) else {}
 
     async def _trigger(self, name: str, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
         result = await self._trigger_entry(f"__llm_tool__{name}", arguments)
         canonical = result.get("_canonical")
         return dict(canonical) if isinstance(canonical, Mapping) else result
+
+    async def _trigger_timer(
+        self, event_id: str, arguments: Mapping[str, Any]
+    ) -> Mapping[str, Any]:
+        host = self._plugin_host()
+        if host is None or not bool(getattr(host, "is_alive", lambda: False)()):
+            self._last_entry_error = "plugin_unavailable"
+            return {}
+        # Timers belong to the SDK event map, not the plugin_entry map.
+        result = await host.trigger_custom_event(
+            "timer", event_id, dict(arguments), timeout=5.0
+        )
+        if not isinstance(result, Mapping):
+            self._last_entry_error = "entry_result_not_mapping"
+            return {}
+        return dict(result)
 
     async def _route_diagnostics(self) -> dict[str, dict[str, Any]]:
         result = await self._trigger_entry("get_status", {})
@@ -753,12 +817,15 @@ class ProbeController:
             if self._ready_for_case(case_id, turn, state):
                 self._last_ready_reason = "ready"
                 self._last_ready_details = ()
+                self._last_entry_error = ""
                 return True
             self._last_ready_details = self._readiness_mismatches(
                 case_id,
                 turn,
                 state,
             )
+            if self._last_entry_error:
+                self._last_ready_details = (*self._last_ready_details, f"entry_{self._last_entry_error}")
             if turn.get("available") is not True:
                 reason = str(turn.get("reason") or "")
                 self._last_ready_reason = {
@@ -951,32 +1018,41 @@ class ProbeController:
         if lane not in {"lifecycle", "query"}:
             raise ValueError("unsupported_lane")
         async with self._activation_lock:
+            self._activation_stage = "route_diagnostics"
+            self._last_entry_error = ""
             lifecycle_before = (await self._route_diagnostics()).get("lifecycle", {})
             lifecycle_submitted_before = int(lifecycle_before.get("submitted_count") or 0)
+            self._activation_stage = "replace_log"
             source_replaced = await asyncio.to_thread(
                 self._replace_active_log,
                 relative_source,
             )
+            self._activation_stage = "wait_snapshot"
             if not await self._wait_case_ready(case_id):
                 raise TimeoutError(self._last_ready_reason)
-            refresh = await self._trigger_entry("live_state_context_refresh", {})
+            self._activation_stage = "refresh_context"
+            refresh = await self._trigger_timer("live_state_context_refresh", {})
             refresh_payload = refresh.get("data")
             if not isinstance(refresh_payload, Mapping):
                 refresh_payload = refresh
             if refresh_payload.get("refreshed") is not True:
                 raise TimeoutError("checkpoint_context_refresh_failed")
+            self._activation_stage = "verify_snapshot"
             if not await self._wait_case_ready(case_id, timeout=2.0):
                 raise TimeoutError(self._last_ready_reason)
             tool_fact_sha256 = ""
             if lane == "query":
+                self._activation_stage = "tool_fact_expectation"
                 tool_fact_sha256 = await self._tool_fact_expectation(case_id)
             lifecycle_submission_count = 0
             lifecycle_stage = ""
             if source_replaced:
+                self._activation_stage = "lifecycle_submission"
                 lifecycle_submission_count = await self._wait_lifecycle_submission(
                     after_count=lifecycle_submitted_before,
                 )
                 if lifecycle_submission_count != 1:
+                    self._activation_stage = "lifecycle_diagnostics"
                     lifecycle_after = (await self._route_diagnostics()).get(
                         "lifecycle",
                         {},
@@ -988,6 +1064,7 @@ class ProbeController:
                     ]
                     self._last_ready_details = tuple(dict.fromkeys((*self._last_ready_details, *diagnostic_details)))
                     raise TimeoutError("checkpoint_lifecycle_submission_missing")
+                self._activation_stage = "lifecycle_diagnostics"
                 lifecycle_after = (await self._route_diagnostics()).get(
                     "lifecycle",
                     {},
@@ -995,6 +1072,7 @@ class ProbeController:
                 lifecycle_stage = str(lifecycle_after.get("focus") or "")
                 if lifecycle_stage != "resumed":
                     raise TimeoutError("checkpoint_lifecycle_stage_mismatch")
+            self._activation_stage = "complete"
             return ActivationEvidence(
                 lifecycle_submission_count=lifecycle_submission_count,
                 lifecycle_stage=lifecycle_stage,
@@ -1014,7 +1092,11 @@ def _build_app(controller: ProbeController, recorder: ToolCallRecorder) -> Any:
     from fastapi import Header, HTTPException
     from plugin.server.http_app import build_plugin_server_app
 
-    app = build_plugin_server_app(title="N.E.K.O Hearthstone E2E Plugin Server")
+    # This harness owns a standalone plugin service, unlike the embedded-agent
+    # app factory's default. Own its real registry scan/autostart/shutdown too.
+    app = build_plugin_server_app(
+        title="N.E.K.O Hearthstone E2E Plugin Server", manage_lifecycle=True,
+    )
     app.add_middleware(ToolCallRecorderMiddleware, recorder=recorder)
 
     def require_token(value: str | None) -> None:
@@ -1053,6 +1135,13 @@ def _build_app(controller: ProbeController, recorder: ToolCallRecorder) -> Any:
                     "readiness": list(controller._last_ready_details),
                 },
             ) from exc
+        except Exception as exc:
+            stage = controller._activation_stage
+            raise HTTPException(status_code=500, detail={
+                "reason": "checkpoint_internal_error",
+                "error_code": _exception_category(exc),
+                "stage": stage if stage in ACTIVATION_STAGES else "not_started",
+            }) from None
         return {
             "ok": True,
             "lifecycle_submitted": activation.lifecycle_submission_count > 0,

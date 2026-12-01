@@ -1,28 +1,28 @@
 {
   "schema": "neko_chat_runtime_assets_v1",
-  "neko_revision": "50e23ac5403fcddc96e0dfb9fc78075f32a2428e",
+  "neko_revision": "63ffafd5d78a4bfa12aa6c635bebe97607341c80",
   "runtime": {
     "export_method": "git_archive_tracked_files_v1",
-    "root_git_tree": "7348382871e819f3ed4a001c6f9dcf7279165ee2",
-    "source_file_count": 3734,
-    "final_file_count": 3736,
-    "final_sha256": "17afcb5dabe07ec3ba108dc9c64e43078b17ffa5c9a905fd0458bdf3a95ece5f"
+    "root_git_tree": "a2bb7d737f89bcb71a65713bb9e3adb56a99acf6",
+    "source_file_count": 3608,
+    "final_file_count": 3610,
+    "final_sha256": "b8846d8132400f6e9f61f894d20ceb0c13f25ef93b977bc0dcdc31e2a424e684"
   },
   "source": {
     "path": "frontend/react-neko-chat",
-    "git_tree": "1964aac0c1a8462f61312f4eb047e171ad21b213",
-    "node_major": 22,
+    "git_tree": "e95ae65ab7c0e3f9f0ade1ab52022465b82ad18e",
+    "node_major": 24,
     "install_command": "npm ci",
     "build_command": "npm run build"
   },
   "assets": {
     "neko-chat-window.iife.js": {
-      "bytes": 1265456,
-      "sha256": "49199ff350ae39bc4e25c060fcf1c9bee09e554cc61c3e8705fd8b30fb04e59f"
+      "bytes": 1730643,
+      "sha256": "e401dc95b12e8a0b1cdcdc6d8b6cb5d71861eda3cb65b0adfab30f964dcd8732"
     },
     "neko-chat-window.css": {
-      "bytes": 1613784,
-      "sha256": "2726f1f91ba23eda0ca2ab060c2f5a89b279a4237108b47728c2074f8c0184d1"
+      "bytes": 1732366,
+      "sha256": "c74080e692180bb4a6a327f79c915e9ba74e06732b77bfebf57efe40a5e330d3"
     }
   }
 }

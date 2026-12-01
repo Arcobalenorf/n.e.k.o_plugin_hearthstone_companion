@@ -54,7 +54,8 @@ from .log_config import ensure_power_log_config
 from .models import GameEvent, GameSnapshot
 from .monitor import LIVE_STATE_MAX_AGE_SECONDS, CompanionMonitor
 from .overlay_manager import OverlayManager
-from .season import load_current_battlegrounds_season
+from .season import load_current_battlegrounds_season, resolve_battlegrounds_season
+from .season_update import SeasonMetadataUpdater
 from .stats import BattlegroundsStats
 from .store_writer import AsyncStoreWriter
 
@@ -106,7 +107,7 @@ _LLM_TOOL_HANDLER_NAMES = {
     "hearthstone_live_state": "hearthstone_live_state",
 }
 _DIAGNOSTIC_SCHEMA = "hearthstone_companion_diagnostics_v1"
-_PLUGIN_VERSION = "0.4.2"
+_PLUGIN_VERSION = "0.5.0"
 _OVERLAY_RUNTIME_FIELDS = (
     "overlay_enabled",
     "overlay_window_titles",
@@ -386,6 +387,12 @@ def _catalog_coverage_evidence(
     unresolved = [identifier for identifier in identifiers if identifier not in facts]
     if card_catalog.get("available") is not True:
         missing.append("card_catalog_unavailable")
+    dataset = card_catalog.get("dataset")
+    if isinstance(dataset, Mapping):
+        if dataset.get("patch_verified") is False:
+            missing.append("card_catalog_patch_unverified")
+        if dataset.get("stale") is True:
+            missing.append("card_catalog_stale")
     if unresolved:
         missing.append(f"{label}_catalog_coverage_incomplete")
     else:
@@ -3630,13 +3637,20 @@ class HearthstoneCompanionPlugin(NekoPluginBase):
             plugin_dir=Path(self.config_dir),
             config=self.cfg,
         )
+        self._season: Mapping[str, Any] | None = None
+        self._season_updater = SeasonMetadataUpdater(
+            self.data_path("battlegrounds", "season-metadata-v1.json"),
+            self.logger,
+            network_enabled=self.cfg.card_catalog_network_enabled,
+            refresh_hours=self.cfg.card_catalog_refresh_hours,
+        )
         self._catalog = BattlegroundsCardCatalog(
             self.data_path("battlegrounds", "hsbg-cards-current-v1.json.gz"),
             self.logger,
             network_enabled=self.cfg.card_catalog_network_enabled,
             refresh_hours=self.cfg.card_catalog_refresh_hours,
+            season_snapshot=lambda: HearthstoneCompanionPlugin._season_metadata_snapshot(self),
         )
-        self._season = load_current_battlegrounds_season()
         self._stats = BattlegroundsStats()
         self._stats_loaded = False
         self._stats_store_error_code = ""
@@ -4021,6 +4035,9 @@ class HearthstoneCompanionPlugin(NekoPluginBase):
                     self._schedule_config_reconcile()
                     await self._wait_for_config_reconcile()
                     self._require_current_startup(startup_generation)
+                season_updater = getattr(self, "_season_updater", None)
+                season_started = season_updater.start() if season_updater is not None else False
+                self._require_current_startup(startup_generation)
                 catalog_started = self._catalog.start()
                 self._require_current_startup(startup_generation)
                 with self._ownership_lock:
@@ -4084,6 +4101,7 @@ class HearthstoneCompanionPlugin(NekoPluginBase):
                     "monitor_started": monitor_started,
                     "overlay": overlay_result,
                     "card_catalog_started": catalog_started,
+                    "season_metadata_started": season_started,
                     "llm_enabled": not self.cfg.llm_do_not_disturb
                     and self.cfg.llm_data_consent,
                 }
@@ -4193,6 +4211,9 @@ class HearthstoneCompanionPlugin(NekoPluginBase):
             catalog = getattr(self, "_catalog", None)
             if catalog is not None:
                 calls["card_catalog"] = catalog.stop
+            season_updater = getattr(self, "_season_updater", None)
+            if season_updater is not None:
+                calls["season_metadata"] = season_updater.stop
             overlay_manager = getattr(self, "_overlay", None)
             if overlay_manager is not None:
                 calls["overlay"] = overlay_manager.stop
@@ -4230,11 +4251,14 @@ class HearthstoneCompanionPlugin(NekoPluginBase):
                 worker_results = await stop_workers()
         monitor_result = worker_results.get("monitor", True)
         catalog_result = worker_results.get("card_catalog", True)
+        season_result = worker_results.get("season_metadata", True)
         overlay: Any = worker_results.get("overlay", {"ok": True, "running": False})
         if isinstance(monitor_result, BaseException) or not monitor_result:
             cleanup_errors.append("monitor thread did not stop; outbound commentary is disabled")
         if isinstance(catalog_result, BaseException) or not catalog_result:
             cleanup_errors.append("card catalog worker did not stop")
+        if isinstance(season_result, BaseException) or not season_result:
+            cleanup_errors.append("season metadata worker did not stop")
         if isinstance(overlay, BaseException):
             cleanup_errors.append(f"overlay stop failed: {type(overlay).__name__}")
         elif isinstance(overlay, Mapping) and (
@@ -4267,6 +4291,7 @@ class HearthstoneCompanionPlugin(NekoPluginBase):
                 "status": "stopped",
                 "monitor_stopped": bool(monitor_result),
                 "card_catalog_stopped": bool(catalog_result),
+                "season_metadata_stopped": bool(season_result),
                 "stats_stopped": stats_stopped,
                 "context_restored": context_restored,
                 "overlay": overlay,
@@ -4404,6 +4429,15 @@ class HearthstoneCompanionPlugin(NekoPluginBase):
                 )
             except Exception as exc:
                 errors.append(f"catalog:{type(exc).__name__}")
+        season_updater = getattr(self, "_season_updater", None)
+        if season_updater is not None:
+            try:
+                season_updater.configure(
+                    network_enabled=updated.card_catalog_network_enabled,
+                    refresh_hours=updated.card_catalog_refresh_hours,
+                )
+            except Exception as exc:
+                errors.append(f"season_metadata:{type(exc).__name__}")
         overlay = getattr(self, "_overlay", None)
         if overlay is not None:
             try:
@@ -4615,6 +4649,15 @@ class HearthstoneCompanionPlugin(NekoPluginBase):
                 )
             except Exception as exc:
                 errors.append(f"catalog:{type(exc).__name__}")
+        season_updater = getattr(self, "_season_updater", None)
+        if season_updater is not None:
+            try:
+                season_updater.configure(
+                    network_enabled=updated.card_catalog_network_enabled,
+                    refresh_hours=updated.card_catalog_refresh_hours,
+                )
+            except Exception as exc:
+                errors.append(f"season_metadata:{type(exc).__name__}")
 
         overlay = getattr(self, "_overlay", None)
         overlay_configured = False
@@ -4675,6 +4718,25 @@ class HearthstoneCompanionPlugin(NekoPluginBase):
     async def _persist_stats(self, value: dict[str, Any]) -> Any:
         return await self.store.set(_BATTLEGROUNDS_STATS_KEY, value)
 
+    def _season_metadata_snapshot(self) -> Mapping[str, Any]:
+        # Explicit snapshots remain useful to isolated hosts and offline tests;
+        # production reads the updater's atomically installed reviewed metadata.
+        snapshot = getattr(self, "_season", None)
+        if snapshot is not None:
+            return snapshot
+        updater = getattr(self, "_season_updater", None)
+        return updater.snapshot() if updater is not None else load_current_battlegrounds_season()
+
+    def _current_season(self, catalog_state: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        dataset = (catalog_state or {}).get("dataset")
+        dataset = dataset if isinstance(dataset, Mapping) else {}
+        verified = dataset.get("patch_verified") is True
+        return resolve_battlegrounds_season(
+            HearthstoneCompanionPlugin._season_metadata_snapshot(self),
+            catalog_patch=str(dataset.get("patch") or "") if verified else "",
+            catalog_season=str(dataset.get("season") or "") if verified else "",
+        )
+
     def _record_battlegrounds_result(self, event: GameEvent, snapshot: GameSnapshot) -> None:
         access_reason, _revision = _live_state_access(self, require_consent=False)
         if access_reason:
@@ -4688,8 +4750,15 @@ class HearthstoneCompanionPlugin(NekoPluginBase):
                     self._stats_store_error_code = "stats:load_unavailable"
                 self.logger.warning("Battlegrounds result skipped because statistics were not loaded")
                 return
+            catalog = getattr(self, "_catalog", None)
+            season = HearthstoneCompanionPlugin._current_season(
+                self, catalog.status() if catalog is not None else None
+            )
+            if season.get("stats_available") is not True:
+                self.logger.warning("Battlegrounds result skipped because season is not verified")
+                return
             self._stats.record_game(
-                season=str(self._season.get("key") or "local-unversioned"),
+                season=season["key"],
                 mode=variant,
                 placement=placement,
                 hero_id=hero_id,
@@ -6046,6 +6115,7 @@ class HearthstoneCompanionPlugin(NekoPluginBase):
                 stats_store_error = str(writer_error() or "")
             except Exception:
                 stats_store_error = "stats:writer_diagnostic_unavailable"
+        catalog_state = self._catalog_status()
         return {
             "runtime": runtime,
             "game": game,
@@ -6055,7 +6125,7 @@ class HearthstoneCompanionPlugin(NekoPluginBase):
                 source_generation=generation,
             ),
             "overlay": self._overlay.status(),
-            "card_catalog": self._catalog_status(),
+            "card_catalog": catalog_state,
             "settings": self.cfg.public_dict(),
             "configuration": {
                 "reconciling": bool(
@@ -6088,7 +6158,7 @@ class HearthstoneCompanionPlugin(NekoPluginBase):
                 "degraded": bool(stats_store_error),
                 "error_code": stats_store_error,
             },
-            "battlegrounds_season": dict(self._season),
+            "battlegrounds_season": dict(HearthstoneCompanionPlugin._current_season(self, catalog_state)),
         }
 
     @staticmethod
@@ -6798,6 +6868,15 @@ class HearthstoneCompanionPlugin(NekoPluginBase):
                             )
                         except Exception as exc:
                             runtime_errors.append(f"catalog:{type(exc).__name__}")
+                    season_updater = getattr(self, "_season_updater", None)
+                    if season_updater is not None:
+                        try:
+                            season_updater.configure(
+                                network_enabled=updated.card_catalog_network_enabled,
+                                refresh_hours=updated.card_catalog_refresh_hours,
+                            )
+                        except Exception as exc:
+                            runtime_errors.append(f"season_metadata:{type(exc).__name__}")
                     overlay_configured = False
                     overlay_runtime_applied = False
                     try:
@@ -7544,20 +7623,7 @@ class HearthstoneCompanionPlugin(NekoPluginBase):
                 return finalize(blocked_payload("state_refresh_in_progress"))
             captured_at = time.time()
             freshness = _state_freshness(snapshot, runtime, captured_at=captured_at)
-        season_key = str(self._season.get("key") or "local-unversioned")
-        local_stats = self._stats.to_public_dict().get("seasons", {}).get(season_key, {})
         battlegrounds = snapshot.battlegrounds.to_public_dict() if snapshot.battlegrounds else None
-        season_source = str(self._season.get("source_url") or "")
-        season_sources = [
-            str(value)
-            for value in list(self._season.get("source_urls") or [])[:4]
-            if str(value).startswith("https://hearthstone.blizzard.com/")
-        ]
-        season_available = bool(
-            self._season.get("status") == "bundled_static"
-            and self._season.get("verified_at")
-            and season_source.startswith("https://hearthstone.blizzard.com/")
-        )
         live_battlegrounds = bool(
             snapshot.mode == "battlegrounds"
             and battlegrounds
@@ -7605,6 +7671,15 @@ class HearthstoneCompanionPlugin(NekoPluginBase):
         else:
             card_catalog = HearthstoneCompanionPlugin._catalog_status(self)
         catalog_mapping = card_catalog if isinstance(card_catalog, Mapping) else {}
+        season = HearthstoneCompanionPlugin._current_season(self, catalog_mapping)
+        season_key = str(season.get("key") or "local-unversioned")
+        local_stats = (
+            self._stats.to_public_dict().get("seasons", {}).get(season_key, {})
+            if season.get("stats_available") is True else {}
+        )
+        # The season resolver already validates exact official hosts and paths.
+        season_sources = list(season.get("source_urls") or [])[:8]
+        season_available = season.get("rules_current") is True
 
         hero_select_phase = bool(
             live_battlegrounds and battlegrounds_phase == "hero_select"
@@ -8138,10 +8213,10 @@ class HearthstoneCompanionPlugin(NekoPluginBase):
             selected_topic == "post_game" and post_game_recent
         )
         if selected_topic in {"current_strategy", "season_meta"}:
-            season_rules = dict(self._season)
+            season_rules = dict(season)
         else:
             season_rules = {
-                key: self._season.get(key)
+                key: season.get(key)
                 for key in ("key", "season", "patch", "verified_at", "status", "is_win_rate_data")
             }
         if selected_topic != "current_strategy":

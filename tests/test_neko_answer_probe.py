@@ -3458,3 +3458,14 @@ def test_submit_question_uses_visible_react_composer() -> None:
             5_000,
         ),
     ]
+
+
+@pytest.mark.parametrize("status", [400, 403, 500])
+def test_checkpoint_failure_exposes_status_not_response_text(tmp_path, monkeypatch, status):
+    loaded = _normal_loaded_case(tmp_path)
+    service = OfficialPluginService(_settings(tmp_path))
+    service._inbox = tmp_path / "inbox"
+    service._inbox.mkdir()
+    monkeypatch.setattr(probe, "_http_json", lambda *a, **kw: (status, {"detail": "private secret"}))
+    with pytest.raises(ProbeFailure, match=f"^checkpoint_activation_http_{status}$"):
+        service.activate(loaded, lane="query")
