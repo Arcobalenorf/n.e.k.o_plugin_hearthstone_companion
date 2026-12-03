@@ -1,64 +1,42 @@
 {
-  "key": "S14-36.2",
-  "season": 14,
-  "patch": "37.0.3",
-  "name": "Dark Gifts of Dalaran",
-  "starts_at": "2026-08-04",
-  "patch_starts_at": "2026-11-17",
-  "verified_at": "2026-11-25",
-  "valid_until": "2026-12-01",
-  "source_url": "https://hearthstone.blizzard.com/en-us/news/24290432/36-2-patch-notes",
-  "patch_source_url": "https://us.forums.blizzard.com/en/hearthstone/t/3703-hotfix-patch/168317",
+  "key": "S15-37.2",
+  "season": 15,
+  "patch": "37.2",
+  "name": "Warped Empire",
+  "starts_at": "2026-12-01",
+  "patch_starts_at": "2026-12-01",
+  "verified_at": "2026-12-03",
+  "valid_until": "2026-12-17",
+  "source_url": "https://hearthstone.blizzard.com/en-us/news/24315645",
+  "patch_source_url": "https://hearthstone.blizzard.com/en-us/news/24315645",
   "source_urls": [
-    "https://hearthstone.blizzard.com/en-us/news/24290432/36-2-patch-notes",
-    "https://us.forums.blizzard.com/en/hearthstone/t/3703-hotfix-patch/168317",
-    "https://hearthstone.blizzard.com/en-us/news/24294373/updated-9292026-366-patch-notes",
-    "https://hearthstone.blizzard.com/en-us/news/24307311/3702-patch-notes"
+    "https://hearthstone.blizzard.com/en-us/news/24315645",
+    "https://hearthstone.blizzard.com/en-us/news/24316976"
   ],
-  "next_season_announcement": {
-    "season": 15,
-    "patch": "37.2",
-    "name": "Warped Empire",
-    "starts_at": "2026-12-01",
-    "source_url": "https://hearthstone.blizzard.com/en-us/news/24316976/an-early-look-at-patch-372-battlegrounds-season-15-2v2-tavern-brawl-and-more",
-    "status": "announced_not_live"
-  },
   "mechanics": [
     {
-      "id": "dark_gifts",
-      "title": "Dark Gifts",
-      "summary": "From turn 3, the Dark Gift button lets you spend 3 Gold to choose a minion with a gift, once per turn and at most three times per game.",
-      "source_url": "https://hearthstone.blizzard.com/en-us/news/24290432/36-2-patch-notes"
+      "id": "resilient",
+      "title": "Resilient",
+      "summary": "A minion takes half damage when attacked, rounded up. Resilient temporarily replaces Stealth in the Bonus Keyword pool.",
+      "source_url": "https://hearthstone.blizzard.com/en-us/news/24316976"
     },
     {
-      "id": "activate",
-      "title": "Activate",
-      "summary": "Activate abilities are used during recruitment, cost Gold, and can each be used once per turn. Read the actual current cost from the observed game state.",
-      "source_url": "https://hearthstone.blizzard.com/en-us/news/24290432/36-2-patch-notes"
+      "id": "mission",
+      "title": "Mission",
+      "summary": "A minion earns a one-time reward when it meets its stated goal.",
+      "source_url": "https://hearthstone.blizzard.com/en-us/news/24316976"
     },
     {
-      "id": "lockbox_fishbait",
-      "title": "Lockbox and Fishbait",
-      "summary": "Lockboxes contain Golden minions unlocked on later turns. Fishbait supports Beast attacks during recruitment.",
-      "source_url": "https://hearthstone.blizzard.com/en-us/news/24290432/36-2-patch-notes"
+      "id": "elemental_invocation",
+      "title": "Elemental Invocation",
+      "summary": "These Tavern spells grant a minion stats. An Elemental target also gets a Bonus Keyword until the next turn.",
+      "source_url": "https://hearthstone.blizzard.com/en-us/news/24316976"
     },
     {
-      "id": "aberrations",
-      "title": "Aberrations",
-      "summary": "Aberrations joined the pool in 36.6.1. They use discard synergies and friendly Aberration deaths to summon a Deity. Do not infer unobserved Deity counters or lobby types from this overview.",
-      "source_url": "https://hearthstone.blizzard.com/en-us/news/24294373/updated-9292026-366-patch-notes"
-    },
-    {
-      "id": "dark_gift_late_offerings",
-      "title": "37.0.3 Dark Gift offerings",
-      "summary": "After turn 9, Tyrael, Falling Sky Golem, Cataclysmic Harbinger and De-volition-ist are excluded from Dark Gift choices unless they match your most common minion type.",
-      "source_url": "https://us.forums.blizzard.com/en/hearthstone/t/3703-hotfix-patch/168317"
-    },
-    {
-      "id": "trinkets",
-      "title": "37.0.3 Trinket update",
-      "summary": "The hotfix repriced multiple Lesser and Greater Trinkets and removed Emergency Gearblade from Lesser offerings. Use observed costs and current card rules instead of assuming earlier prices.",
-      "source_url": "https://us.forums.blizzard.com/en/hearthstone/t/3703-hotfix-patch/168317"
+      "id": "timewarped_tavern",
+      "title": "Timewarped Tavern",
+      "summary": "Trinkets rotate out. On turns 6 and 9, visit the Timewarped Tavern to spend Chronum on special cards.",
+      "source_url": "https://hearthstone.blizzard.com/en-us/news/24316976"
     }
   ]
 }

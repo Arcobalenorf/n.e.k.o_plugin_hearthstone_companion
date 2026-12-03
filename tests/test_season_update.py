@@ -17,6 +17,8 @@ from hearthstone_companion_under_test import season_update as updates
 from hearthstone_companion_under_test.season import SeasonSnapshot, resolve_battlegrounds_season
 from hearthstone_companion_under_test.season_update import SeasonMetadataUpdater, SeasonUpdateError
 
+pytestmark = pytest.mark.usefixtures("bundled_s14")
+
 
 def _timestamp(day: str) -> float:
     return datetime.fromisoformat(day).replace(tzinfo=timezone.utc).timestamp()

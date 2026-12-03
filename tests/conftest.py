@@ -4,6 +4,8 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
+
 PACKAGE_NAME = "hearthstone_companion_under_test"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -28,3 +30,12 @@ if PACKAGE_NAME not in sys.modules:
     package.__package__ = PACKAGE_NAME
     package.__path__ = [str(PROJECT_ROOT)]
     sys.modules[PACKAGE_NAME] = package
+
+
+@pytest.fixture
+def bundled_s14(monkeypatch):
+    # Keep historical tests independent of the live feed.
+    from hearthstone_companion_under_test import season
+
+    fixture = PROJECT_ROOT / "tests" / "fixtures" / "battlegrounds-season-s14.json"
+    monkeypatch.setattr(season, "_DATA_PATH", fixture)

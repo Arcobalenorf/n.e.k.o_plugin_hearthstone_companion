@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 import time
 import types
 from datetime import date, datetime, timezone
+from pathlib import Path
 
 import pytest
 from hearthstone_companion_under_test import season as season_module
@@ -13,6 +15,8 @@ from hearthstone_companion_under_test.models import BattlegroundsCardSnapshot, G
 from hearthstone_companion_under_test.season import load_current_battlegrounds_season
 from hearthstone_companion_under_test.stats import BattlegroundsStats
 from test_sdk_entry import _load_sdk_entry, _make_lifecycle_test_plugin, _recruit_snapshot
+
+pytestmark = pytest.mark.usefixtures("bundled_s14")
 
 
 @pytest.fixture
@@ -303,3 +307,36 @@ def test_runtime_configuration_reuses_catalog_network_setting_for_season_worker(
     assert settings == [{"network_enabled": True, "refresh_hours": 12.0}]
     assert "catalog.configure" in calls
     assert "overlay.configure" in calls
+
+
+def test_live_metadata_records_new_season_without_rewriting_s14(monkeypatch, clock, tmp_path):
+    from hearthstone_companion_under_test.season_update import SeasonMetadataUpdater
+
+    entry = _load_entry(monkeypatch, clock)
+    plugin, submissions, _warnings = _recording_plugin()
+    recorder = entry.HearthstoneCompanionPlugin._record_battlegrounds_result
+    recorder(plugin, _result_event(), GameSnapshot())
+    old_stats = plugin._stats.to_public_dict()["seasons"]["S14-36.2"]
+
+    source = Path(__file__).resolve().parents[1] / "data" / "battlegrounds-season.json"
+    candidate = json.loads(source.read_text(encoding="utf-8"))
+    clock.current = date.fromisoformat(candidate["verified_at"])
+    recorder(plugin, _result_event(), GameSnapshot())
+    assert len(submissions) == 1
+
+    updater = SeasonMetadataUpdater(
+        tmp_path / "season.json",
+        network_enabled=False,
+        now=lambda: datetime.combine(clock.current, datetime.min.time(), tzinfo=timezone.utc).timestamp(),
+    )
+    with updater._lock:
+        updater._install(candidate)
+    plugin._season = updater.snapshot()
+    assert plugin._season["stats_available"] is True
+    assert plugin._season["key"] != "S14-36.2"
+
+    recorder(plugin, _result_event(), GameSnapshot())
+    seasons = plugin._stats.to_public_dict()["seasons"]
+    assert len(submissions) == 2
+    assert seasons["S14-36.2"] == old_stats
+    assert seasons[candidate["key"]]["solo"]["games"] == 1

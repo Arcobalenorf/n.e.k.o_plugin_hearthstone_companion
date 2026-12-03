@@ -51,7 +51,7 @@ NEKO_PYTHON = Path(
 
 def _reviewed_season() -> dict[str, Any]:
     """A fully reviewed fixture valid at the test's current UTC date."""
-    value = json.loads((PROJECT_ROOT / "data" / "battlegrounds-season.json").read_text(encoding="utf-8"))
+    value = json.loads((PROJECT_ROOT / "tests" / "fixtures" / "battlegrounds-season-s14.json").read_text(encoding="utf-8"))
     today = datetime.now(timezone.utc).date()
     value["verified_at"] = today.isoformat()
     value["valid_until"] = (today + timedelta(days=7)).isoformat()

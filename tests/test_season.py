@@ -11,6 +11,9 @@ from hearthstone_companion_under_test.season import (
     resolve_battlegrounds_season,
 )
 
+pytestmark = pytest.mark.usefixtures("bundled_s14")
+
+
 _REVIEW_DATE = date(2026, 11, 26)
 
 
