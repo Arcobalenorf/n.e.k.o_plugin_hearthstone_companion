@@ -11874,7 +11874,8 @@ def test_sanitized_diagnostic_export_excludes_paths_identities_and_card_details(
     assert export_path == tmp_path / "diagnostics" / "hearthstone-diagnostics.json"
     assert result["filename"] == "hearthstone-diagnostics.json"
     assert report["schema"] == "hearthstone_companion_diagnostics_v1"
-    assert report["plugin_version"] == "0.5.1"
+    manifest = tomllib.loads((PROJECT_ROOT / "plugin.toml").read_text(encoding="utf-8"))
+    assert report["plugin_version"] == manifest["plugin"]["version"]
     assert report["health"]["snapshot"] == {
         "source_generation": 6,
         "revision": 9,
